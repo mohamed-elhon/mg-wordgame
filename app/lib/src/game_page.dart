@@ -993,9 +993,7 @@ class _ThemeOption extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
-        color: selected
-            ? sheetPalette.accent.withValues(alpha: 0.18)
-            : sheetPalette.panel,
+        color: selected ? sheetPalette.accent.withOpacity(0.18) : sheetPalette.panel,
         borderRadius: BorderRadius.circular(14),
         child: InkWell(
           onTap: onTap,
