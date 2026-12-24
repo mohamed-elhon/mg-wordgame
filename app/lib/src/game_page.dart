@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'about_page.dart';
 import 'ads.dart';
@@ -10,6 +11,7 @@ import 'game_logic.dart';
 import 'sounds.dart';
 import 'stats_store.dart';
 import 'theme.dart';
+import 'update_service.dart';
 import 'words_repository.dart';
 
 class GamePage extends StatefulWidget {
@@ -42,6 +44,9 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     InterstitialAdManager.instance.preload();
     _init();
+    Future<void>.delayed(const Duration(milliseconds: 800), () {
+      if (mounted) unawaited(_checkForUpdate(manual: false));
+    });
   }
 
   @override
@@ -277,6 +282,133 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _checkForUpdate({required bool manual}) async {
+    if (manual) _toast('بتحقق من التحديثات...');
+    final update = await UpdateService.checkForUpdate();
+    if (!mounted) return;
+    if (update == null) {
+      if (manual) _toast('انت على آخر إصدار ($kAppVersion)');
+      return;
+    }
+    if (!manual) {
+      final skipped = await widget.store.loadSkippedUpdate();
+      if (!mounted) return;
+      if (skipped == '${update.tag}|${dateKey(DateTime.now())}') return;
+    }
+    await _showUpdateDialog(update);
+  }
+
+  Future<void> _openUpdateLink(String url) async {
+    try {
+      final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      if (!ok && mounted) _toast('مش عارف أفتح الرابط');
+    } catch (_) {
+      if (mounted) _toast('مش عارف أفتح الرابط');
+    }
+  }
+
+  Future<void> _showUpdateDialog(AppUpdate update) async {
+    final palette = _palette;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) {
+        var busy = false;
+        String? status;
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            Future<void> downloadAndInstall() async {
+              if (update.apkUrl == null) {
+                Navigator.pop(ctx);
+                await _openUpdateLink(update.releaseUrl);
+                return;
+              }
+              setDialogState(() {
+                busy = true;
+                status = 'بيحمّل التحديث... 0%';
+              });
+              try {
+                final path = await UpdateService.downloadApk(
+                  update,
+                  onProgress: (p) {
+                    if (!mounted) return;
+                    setDialogState(() => status = 'بيحمّل التحديث... ${(p * 100).round()}%');
+                  },
+                );
+                if (!mounted) return;
+                setDialogState(() => status = 'بيفتح مثبت الأندرويد...');
+                final error = await UpdateService.installApk(path);
+                if (!mounted) return;
+                if (error.isNotEmpty) {
+                  setDialogState(() {
+                    busy = false;
+                    status = error;
+                  });
+                } else if (ctx.mounted) {
+                  Navigator.pop(ctx);
+                }
+              } catch (_) {
+                if (!mounted) return;
+                setDialogState(() {
+                  busy = false;
+                  status = 'مش عارف أحمّل التحديث دلوقتي — جرّب تاني';
+                });
+              }
+            }
+
+            return AlertDialog(
+              title: const Text('فيه تحديث جديد 🎉', textAlign: TextAlign.center),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('الإصدار الجديد ${update.version} (عندك $kAppVersion)'),
+                    if (update.notes.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(update.notes, textAlign: TextAlign.center),
+                    ],
+                    if (status != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        status!,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: palette.correct,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: busy
+                      ? null
+                      : () {
+                          widget.store.saveSkippedUpdate(
+                            '${update.tag}|${dateKey(DateTime.now())}',
+                          );
+                          Navigator.pop(ctx);
+                        },
+                  child: const Text('بعدين'),
+                ),
+                ElevatedButton(
+                  onPressed: busy ? null : downloadAndInstall,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: palette.accent,
+                    foregroundColor: palette.accentText,
+                  ),
+                  child: Text(update.apkUrl == null ? 'افتح صفحة التحميل' : 'حمّل وثبّت'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   void _openSettings() {
     showModalBottomSheet<void>(
       context: context,
@@ -355,6 +487,15 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
                         },
                       ),
                       Divider(color: palette.barEmpty),
+                      _SettingsTile(
+                        palette: palette,
+                        icon: Icons.system_update_rounded,
+                        label: 'التحقق من التحديثات',
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _checkForUpdate(manual: true);
+                        },
+                      ),
                       _SettingsTile(
                         palette: palette,
                         icon: Icons.bar_chart_rounded,
