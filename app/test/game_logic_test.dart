@@ -40,6 +40,41 @@ void main() {
     });
   });
 
+  group('fixed prefix & hints', () {
+    test('first 3 letters are locked from the start', () {
+      expect(kFixedPrefix, 3);
+      expect(lockedCountFor(0), 3);
+      expect(lockedCountFor(1), 4);
+      expect(lockedCountFor(2), kWordLength);
+      expect(lockedCountFor(3), kWordLength);
+      expect(fixedPrefixOf('مدرسة', 3), 'مدر');
+      expect(fixedPrefixOf('مدرسة', 4), 'مدرس');
+    });
+
+    test('composeGuess joins the fixed prefix with what the player typed', () {
+      expect(composeGuess(answer: 'مدرسة', typed: 'سة', lockedCount: 3), 'مدرسه');
+      expect(composeGuess(answer: 'مدرسة', typed: 'سه', lockedCount: 3), 'مدرسه');
+      expect(composeGuess(answer: 'مدرسة', typed: 'ه', lockedCount: 4), 'مدرسه');
+      // الزيادة بتتقص على قد الخانات الفاضية
+      expect(composeGuess(answer: 'مدرسة', typed: 'سهم', lockedCount: 3), 'مدرسه');
+    });
+
+    test('evaluateGuess always marks locked letters correct and ignores them in counting', () {
+      final allRight = evaluateGuess('مدرسة', 'مدرسه', lockedCount: 3);
+      expect(allRight, everyElement(LetterStatus.correct));
+
+      final wrongTail = evaluateGuess('مدرسة', 'مدرمم', lockedCount: 3);
+      expect(wrongTail.sublist(0, 3), everyElement(LetterStatus.correct));
+      expect(wrongTail[3], LetterStatus.absent);
+      expect(wrongTail[4], LetterStatus.absent);
+
+      // حرف مثبت مش بيتعد مرتين، فلو اتكتب تاني في خانة غلط يطلع رمادي
+      final repeated = evaluateGuess('مدرسة', 'مدرسس', lockedCount: 4);
+      expect(repeated.sublist(0, 4), everyElement(LetterStatus.correct));
+      expect(repeated[4], LetterStatus.absent);
+    });
+  });
+
   group('dates', () {
     test('date keys and puzzle numbers', () {
       expect(dateKey(DateTime(2026, 12, 24)), '2026-12-24');

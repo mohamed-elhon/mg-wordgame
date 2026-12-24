@@ -2,6 +2,12 @@ const int kWordLength = 5;
 const int kMaxAttempts = 6;
 const String kAppName = 'كلمة اليوم';
 
+/// أول [kFixedPrefix] حروف من الكلمة مثبتة من البداية (اللعبة أسهل).
+const int kFixedPrefix = 3;
+
+/// أقصى عدد تلميحات في الجولة الواحدة.
+const int kMaxHints = 3;
+
 enum LetterStatus { correct, present, absent, unknown }
 
 /// صفوف الكيبورد العربي على الشاشة (كل حرف بعد التطبيع بتاع normalizeArabic).
@@ -51,8 +57,35 @@ bool isArabicWordShape(String value) {
   return norm.runes.every((r) => r >= 0x0621 && r <= 0x064A);
 }
 
+/// عدد الحروف المثبتة بعد استخدام [hintsUsed] تلميح.
+int lockedCountFor(int hintsUsed) {
+  final count = kFixedPrefix + hintsUsed;
+  return count.clamp(0, kWordLength).toInt();
+}
+
+/// أول [lockedCount] حرف من الكلمة بعد التطبيع — دي الحروف المثبتة.
+String fixedPrefixOf(String answer, int lockedCount) {
+  final norm = normalizeArabic(answer);
+  final count = lockedCount.clamp(0, norm.length).toInt();
+  return norm.substring(0, count);
+}
+
+/// الكلمة الكاملة اللي هتتفحص: الحروف المثبتة + الحروف اللي اللاعب كتبها.
+String composeGuess({
+  required String answer,
+  required String typed,
+  required int lockedCount,
+}) {
+  final prefix = fixedPrefixOf(answer, lockedCount);
+  final suffix = normalizeArabic(typed);
+  final maxTyped = kWordLength - prefix.length;
+  final trimmed = suffix.length > maxTyped ? suffix.substring(0, maxTyped) : suffix;
+  return '$prefix$trimmed';
+}
+
 /// نتيجة تخمين واحد: أخضر أصح مكان، أصفر موجود في مكان تاني، رمادي مش موجود.
-List<LetterStatus> evaluateGuess(String answer, String guess) {
+/// أول [lockedCount] حرف مثبتين: دايماً صح ومش بيتحسبوا ضمن الحروف المتبقية.
+List<LetterStatus> evaluateGuess(String answer, String guess, {int lockedCount = 0}) {
   final a = normalizeArabic(answer).split('');
   final g = normalizeArabic(guess).split('');
   if (a.length != g.length) {
@@ -60,7 +93,12 @@ List<LetterStatus> evaluateGuess(String answer, String guess) {
   }
   final result = List<LetterStatus>.filled(a.length, LetterStatus.absent);
   final remaining = <String, int>{};
+  final lock = lockedCount.clamp(0, a.length).toInt();
   for (var i = 0; i < a.length; i++) {
+    if (i < lock) {
+      result[i] = LetterStatus.correct;
+      continue;
+    }
     if (g[i] == a[i]) {
       result[i] = LetterStatus.correct;
     } else {

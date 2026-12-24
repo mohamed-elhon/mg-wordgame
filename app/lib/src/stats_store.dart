@@ -38,6 +38,7 @@ class GameStore {
   static const String _statsDayKey = 'stats_day';
 
   String _guessesKey(String day) => 'guesses_$day';
+  String _hintsKey(String day) => 'hints_$day';
 
   Future<String> loadThemeId() async {
     final prefs = await SharedPreferences.getInstance();
@@ -67,6 +68,16 @@ class GameStore {
   Future<void> saveGuesses(String day, List<String> guesses) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(_guessesKey(day), guesses);
+  }
+
+  Future<int> loadHints(String day) async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getInt(_hintsKey(day)) ?? 0;
+  }
+
+  Future<void> saveHints(String day, int count) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_hintsKey(day), count);
   }
 
   Future<GameStats> loadStats() async {
