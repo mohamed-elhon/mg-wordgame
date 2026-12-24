@@ -3,6 +3,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'game_logic.dart';
 import 'theme.dart';
+import 'update_service.dart';
 
 class AboutPage extends StatelessWidget {
   final ValueNotifier<AppThemeId> themeId;
@@ -131,7 +132,7 @@ class AboutPage extends StatelessWidget {
                   const SizedBox(height: 12),
                   Center(
                     child: Text(
-                      '$kAppName · الإصدار 1.0.0',
+                      '$kAppName · v$kAppVersion',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
