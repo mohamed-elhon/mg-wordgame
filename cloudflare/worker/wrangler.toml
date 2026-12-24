@@ -1,0 +1,11 @@
+name = "mg-wordgame-api"
+main = "index.js"
+compatibility_date = "2026-01-01"
+
+# بعد ما تنشئ قاعدة البيانات بالأمر:
+#   npx wrangler d1 create mg-wordgame-db
+# حط الـ database_id اللي يطلعلك هنا:
+[[d1_databases]]
+binding = "DB"
+database_name = "mg-wordgame-db"
+database_id = "PUT_YOUR_DATABASE_ID_HERE"
