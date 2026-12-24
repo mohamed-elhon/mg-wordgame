@@ -6,8 +6,8 @@ import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 
-/// نسخة التطبيق الحالية —وقت البناء بتبدل بـ --dart-define=APP_VERSION=0.1.2
-const String kAppVersion = String.fromEnvironment('APP_VERSION', defaultValue: '0.1.2');
+/// نسخة التطبيق الحالية —وقت البناء بتبدل بـ --dart-define=APP_VERSION=0.2.0
+const String kAppVersion = String.fromEnvironment('APP_VERSION', defaultValue: '0.2.0');
 
 const String kGithubRepo = 'mohamed-elhon/mg-wordgame';
 const String kLatestReleaseUrl = 'https://api.github.com/repos/mohamed-elhon/mg-wordgame/releases/latest';
@@ -149,16 +149,16 @@ class UpdateService {
     }
   }
 
-  /// بيفتح مثبت الأندرويد على ملف الـAPK. بيرجع رسالة خطأ بالعربي أو '' لو اتفتح.
+  /// بيفتح مثبت الأندرويد على ملف الـAPK. بيرجع رسالة خطأ أو '' لو اتفتح.
   static Future<String> installApk(String path) async {
     final result = await OpenFilex.open(path, type: 'application/vnd.android.package-archive');
     if (result.type == ResultType.done) return '';
     if (result.type == ResultType.permissionDenied) {
-      return 'فعّل إذن «تثبيت تطبيقات غير معروفة» للتطبيق وبعدين جرّب تاني';
+      return 'permission';
     }
     if (result.type == ResultType.fileNotFound) {
-      return 'ملف التحديث مش موجود، جرّب تحمّله تاني';
+      return 'missing';
     }
-    return result.message.isNotEmpty ? result.message : 'مش عارف أفتح مثبت الأندرويد';
+    return result.message.isNotEmpty ? result.message : 'installer';
   }
 }

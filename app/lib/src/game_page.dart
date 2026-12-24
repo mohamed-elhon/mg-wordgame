@@ -2,190 +2,378 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:share_plus/share_plus.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'about_page.dart';
 import 'ads.dart';
+import 'dictionary.dart';
 import 'game_logic.dart';
+import 'l10n.dart';
+import 'leaderboard_service.dart';
+import 'modes.dart';
+import 'panels.dart';
+import 'progress.dart';
 import 'sounds.dart';
+import 'social.dart';
+import 'tiles.dart';
 import 'stats_store.dart';
 import 'theme.dart';
-import 'update_service.dart';
-import 'words_repository.dart';
 
 class GamePage extends StatefulWidget {
   final GameStore store;
   final ValueNotifier<AppThemeId> themeId;
-  const GamePage({super.key, required this.store, required this.themeId});
+  final ValueNotifier<AppLanguage> lang;
+  final GameMode mode;
+
+  const GamePage({
+    super.key,
+    required this.store,
+    required this.themeId,
+    required this.lang,
+    required this.mode,
+  });
 
   @override
   State<GamePage> createState() => _GamePageState();
 }
 
-class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
+class _GamePageState extends State<GamePage> {
   final SoundManager _sounds = SoundManager();
+  final math.Random _rng = math.Random();
+
+  LanguageDictionary? _dict;
   String _answer = '';
   List<String> _guesses = [];
   String _current = '';
   bool _loading = true;
   bool _finished = false;
   bool _won = false;
-  bool _resultShown = false;
   bool _soundOn = true;
-  GameStats _stats = GameStats.empty();
-  int _puzzleNumber = 1;
-  String _dayKey = '';
+  bool _hapticsOn = true;
+  bool _resultShown = false;
   int _hintsUsed = 0;
+  int _level = 1;
+  int _score = 0;
+  int _best = 0;
+  int _secondsLeft = kSpeedLimitSeconds;
+  Timer? _timer;
+  PlayerProgress _progress = PlayerProgress.empty();
+  List<String> _newAchievements = <String>[];
+  String _playerName = '';
+
+  AppLanguage get _lang => widget.lang.value;
+  AppStrings get _s => AppStrings(_lang);
+  RoundRules get _rules => rulesFor(widget.mode, _level);
+  int get _lockedCount => (_rules.lockedPrefix + _hintsUsed).clamp(0, kWordLength).toInt();
+  AppPalette get _palette => paletteFor(widget.themeId.value);
+  String _dailyKey() => '${_lang.code}_${dateKey(DateTime.now().toUtc())}';
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
+    widget.lang.addListener(_onLangChanged);
     InterstitialAdManager.instance.preload();
-    _init();
-    Future<void>.delayed(const Duration(milliseconds: 800), () {
-      if (mounted) unawaited(_checkForUpdate(manual: false));
-    });
+    _boot();
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
+    widget.lang.removeListener(_onLangChanged);
+    _timer?.cancel();
     _sounds.dispose();
     super.dispose();
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _dayKey.isNotEmpty) {
-      if (dateKey(DateTime.now()) != _dayKey) {
-        _startDay();
-      }
-    }
+  void _onLangChanged() {
+    if (!mounted) return;
+    _boot();
   }
 
-  Future<void> _init() async {
-    _stats = await widget.store.loadStats();
+  Future<void> _boot() async {
+    _timer?.cancel();
+    _timer = null;
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _finished = false;
+        _won = false;
+        _resultShown = false;
+        _guesses = [];
+        _current = '';
+        _hintsUsed = 0;
+        _level = 1;
+        _score = 0;
+        _newAchievements = <String>[];
+        _answer = '';
+        _secondsLeft = kSpeedLimitSeconds;
+      });
+    }
     final soundOn = await widget.store.loadSoundOn();
+    final hapticsOn = await widget.store.loadHapticsOn();
     _soundOn = soundOn;
+    _hapticsOn = hapticsOn;
     _sounds.enabled = soundOn;
-    await _startDay();
-    final remote = await WordsRepository.fetchRemote();
-    if (!mounted || remote == null) return;
-    final hasGuesses = _guesses.isNotEmpty;
-    final newAnswer = wordForDate(remote, DateTime.now());
+    final bundle = await DictionaryRepository.loadBundled();
+    final progress = await widget.store.loadProgress();
+    final best = await widget.store.loadBest(widget.mode, _lang);
+    final name = await widget.store.loadPlayerName();
     if (!mounted) return;
-    setState(() {
-      if (!hasGuesses && !_finished && newAnswer != null && newAnswer.isNotEmpty) {
-        _answer = newAnswer;
+    _dict = bundle.forLanguage(_lang);
+    _progress = progress;
+    _best = best;
+    _playerName = name;
+    await _startRound(resetScore: true);
+    if (widget.mode == GameMode.speed) {
+      _startTimer();
+    }
+    unawaited(_refreshRemote());
+    Future<void>.delayed(const Duration(milliseconds: 900), () {
+      if (mounted) {
+        unawaited(checkForUpdatesUi(context, widget.store, _palette, _s, manual: false));
       }
     });
   }
 
-  Future<void> _startDay() async {
-    final now = DateTime.now();
-    final dayKey = dateKey(now);
-    final words = await WordsRepository.loadInitial();
-    final answer = wordForDate(words, now) ?? '';
-    final guesses = await widget.store.loadGuesses(dayKey);
-    final hints = await widget.store.loadHints(dayKey);
-    final normalizedAnswer = normalizeArabic(answer);
-    final won = guesses.isNotEmpty && normalizeArabic(guesses.last) == normalizedAnswer;
-    final finished = won || guesses.length >= kMaxAttempts;
+  Future<void> _refreshRemote() async {
+    final remote = await DictionaryRepository.fetchRemote();
+    if (remote == null || !mounted) return;
+    _dict = remote.forLanguage(_lang);
+  }
+
+  Future<void> _startRound({required bool resetScore}) async {
+    final dict = _dict;
+    if (dict == null) return;
+    if (resetScore) {
+      _score = 0;
+      _level = 1;
+    }
+    final lang = _lang;
+    final rules = rulesFor(widget.mode, _level);
+    String answer = '';
+    if (widget.mode == GameMode.daily) {
+      answer = dict.dailyWord(DateTime.now().toUtc()) ?? '';
+    } else {
+      final recent = await widget.store.loadRecentWords(lang);
+      final exclude = recent.toSet();
+      if (_answer.isNotEmpty) exclude.add(normalizeWord(lang, _answer));
+      answer = dict.randomWord(
+        minTier: rules.minTier,
+        maxTier: rules.maxTier,
+        rng: _rng,
+        exclude: exclude,
+      );
+      if (answer.isNotEmpty) {
+        await widget.store.pushRecentWord(lang, normalizeWord(lang, answer));
+      }
+    }
+    List<String> guesses = <String>[];
+    int hints = 0;
+    if (widget.mode == GameMode.daily) {
+      final key = _dailyKey();
+      guesses = await widget.store.loadGuesses(key);
+      hints = await widget.store.loadHints(key);
+    }
+    var won = false;
+    var finished = false;
+    if (widget.mode == GameMode.daily) {
+      final normAnswer = normalizeWord(lang, answer);
+      won = guesses.isNotEmpty && normalizeWord(lang, guesses.last) == normAnswer;
+      finished = won || guesses.length >= rules.attempts;
+    }
     if (!mounted) return;
     setState(() {
-      _dayKey = dayKey;
-      _puzzleNumber = puzzleNumberFor(now);
       _answer = answer;
       _guesses = guesses;
       _current = '';
-      _hintsUsed = hints.clamp(0, kMaxHints).toInt();
-      _finished = finished;
+      _hintsUsed = hints.clamp(0, rules.maxHints).toInt();
       _won = won;
+      _finished = finished;
       _resultShown = finished;
       _loading = false;
     });
   }
 
-  AppPalette get _palette => paletteFor(widget.themeId.value);
+  void _startTimer() {
+    _timer?.cancel();
+    _secondsLeft = kSpeedLimitSeconds;
+    _timer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      if (_loading || _finished) return;
+      final next = _secondsLeft - 1;
+      setState(() => _secondsLeft = next < 0 ? 0 : next);
+      if (next <= 0) {
+        t.cancel();
+        _finishSpeed();
+      }
+    });
+  }
 
-  int get _lockedCount => lockedCountFor(_hintsUsed);
+  Future<void> _finishSpeed() async {
+    if (_finished || !mounted) return;
+    _sounds.lose();
+    _vibrate(heavy: true);
+    setState(() {
+      _finished = true;
+      _won = false;
+      _current = '';
+    });
+    await _onRunEnded();
+  }
+
+  Future<void> _onRunEnded() async {
+    final single = isSingleWord(widget.mode);
+    final attempts = single ? (_guesses.isEmpty ? 1 : _guesses.length) : 0;
+    final sessionWon = _won || (!single && _score > 0);
+    final record = await widget.store.recordRound(
+      mode: widget.mode,
+      lang: _lang,
+      won: sessionWon,
+      score: _score,
+      attempts: attempts,
+    );
+    if (widget.mode == GameMode.daily) {
+      await widget.store.recordFinished(
+        _dailyKey(),
+        won: _won,
+        attempts: attempts,
+      );
+    }
+    if (!mounted) return;
+    setState(() {
+      _progress = record.progress;
+      _best = record.best;
+      _newAchievements = record.update.newAchievements;
+    });
+    if (submitsToLeaderboard(widget.mode)) {
+      final boardScore = leaderboardScoreFor(
+        widget.mode,
+        won: _won,
+        score: _score,
+        attempts: attempts,
+      );
+      if (boardScore > 0) {
+        final name = _playerName.trim().isEmpty ? (_s.isAr ? 'لاعب' : 'Player') : _playerName.trim();
+        final deviceId = await widget.store.loadDeviceId();
+        unawaited(LeaderboardService.submitScore(
+          name: name,
+          mode: widget.mode.name,
+          lang: _lang.code,
+          score: boardScore,
+          deviceId: deviceId,
+        ));
+      }
+    }
+    InterstitialAdManager.instance.onRoundFinished();
+    _resultShown = true;
+    await _showResultDialog();
+    if (mounted) {
+      await InterstitialAdManager.instance.showIfAllowed();
+    }
+  }
 
   void _toast(String message) {
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(message, textAlign: TextAlign.center),
-        duration: const Duration(milliseconds: 1500),
-      ),
-    );
+    toastMessage(context, message);
+  }
+
+  void _vibrate({bool light = false, bool medium = false, bool heavy = false}) {
+    if (!_hapticsOn) return;
+    if (heavy) {
+      HapticFeedback.heavyImpact();
+    } else if (medium) {
+      HapticFeedback.mediumImpact();
+    } else if (light) {
+      HapticFeedback.selectionClick();
+    }
   }
 
   void _onKey(String letter) {
     if (_finished || _loading) return;
-    if (_current.length >= kWordLength - _lockedCount) return;
+    final maxTyped = kWordLength - _lockedCount;
+    if (_current.length >= maxTyped) return;
     _sounds.tap();
-    setState(() => _current = _current + letter);
-  }
-
-  void _useHint() {
-    if (_finished || _loading || _answer.isEmpty) return;
-    if (_lockedCount >= kWordLength || _hintsUsed >= kMaxHints) {
-      _toast('الكلمة مثبتة كلها، اضغط إدخال');
-      return;
-    }
-    final nextHints = (_hintsUsed + 1).clamp(0, kMaxHints).toInt();
-    final nextLocked = lockedCountFor(nextHints);
-    var typed = _current;
-    if (typed.isNotEmpty) {
-      // الحرف اللي كان في أول خانة اتثبت خلاص، فباقي الكتابة بتزحلق مكانها
-      typed = typed.substring(1);
-    }
-    final maxTyped = kWordLength - nextLocked;
-    if (typed.length > maxTyped) {
-      typed = typed.substring(0, maxTyped);
-    }
-    _sounds.tap();
-    setState(() {
-      _hintsUsed = nextHints;
-      _current = typed;
-    });
-    widget.store.saveHints(_dayKey, nextHints);
-    _toast('اتثبّت الحرف رقم $nextLocked 💡');
+    _vibrate(light: true);
+    final ch = _lang == AppLanguage.en ? letter.toUpperCase() : letter;
+    setState(() => _current = _current + ch);
   }
 
   void _onBackspace() {
     if (_finished || _loading || _current.isEmpty) return;
     _sounds.tap();
+    _vibrate(light: true);
     setState(() => _current = _current.substring(0, _current.length - 1));
   }
 
-  Future<void> _onEnter() async {
-    if (_finished || _loading) return;
-    final needed = kWordLength - _lockedCount;
-    if (_current.length < needed) {
-      _toast('كمّل الحروف الفاضية');
+  void _useHint() {
+    if (_finished || _loading || _answer.isEmpty) return;
+    final s = _s;
+    final rules = _rules;
+    if (_hintsUsed >= rules.maxHints) {
+      _toast(s.hintLimit);
       return;
     }
-    final guess = composeGuess(answer: _answer, typed: _current, lockedCount: _lockedCount);
-    final normGuess = normalizeArabic(guess);
-    if (normGuess.length < kWordLength) {
-      _toast('الكلمة لازم 5 حروف');
+    if (_lockedCount >= kWordLength) {
+      _toast(s.allLocked);
       return;
     }
+    final nextHints = _hintsUsed + 1;
+    final nextLocked = (rules.lockedPrefix + nextHints).clamp(0, kWordLength).toInt();
+    var typed = normalizeWord(_lang, _current);
+    final diff = nextLocked - _lockedCount;
+    if (diff > 0 && typed.isNotEmpty) {
+      final remove = diff > typed.length ? typed.length : diff;
+      typed = typed.substring(remove);
+    }
+    final maxTyped = kWordLength - nextLocked;
+    if (typed.length > maxTyped) typed = typed.substring(0, maxTyped);
+    _sounds.tap();
+    _vibrate(light: true);
+    setState(() {
+      _hintsUsed = nextHints;
+      _current = typed;
+    });
+    if (widget.mode == GameMode.daily) {
+      widget.store.saveHints(_dailyKey(), nextHints);
+    }
+    _toast(s.hintLocked(nextLocked));
+  }
 
-    final result = evaluateGuess(_answer, guess);
-    final won = result.every((s) => s == LetterStatus.correct);
+  Future<void> _onEnter() async {
+    if (_finished || _loading || _answer.isEmpty) return;
+    final s = _s;
+    final lang = _lang;
+    final needed = kWordLength - _lockedCount;
+    final typedNorm = normalizeWord(lang, _current);
+    if (typedNorm.length < needed) {
+      _toast(s.typeMore);
+      return;
+    }
+    final guess = composeWordGuess(
+      lang: lang,
+      answer: _answer,
+      typed: _current,
+      lockedCount: _lockedCount,
+    );
+    if (normalizeWord(lang, guess).length < kWordLength) {
+      _toast(s.needFive);
+      return;
+    }
+    final result = evaluateWord(lang, _answer, guess);
+    final won = result.every((st) => st == LetterStatus.correct);
+    final rules = _rules;
     final guesses = <String>[..._guesses, guess];
-    final finished = won || guesses.length >= kMaxAttempts;
+    final attemptsOut = !won && guesses.length >= rules.attempts;
 
     if (won) {
       _sounds.win();
-    } else if (finished) {
+      _vibrate(medium: true);
+    } else if (attemptsOut) {
       _sounds.lose();
-    } else if (result.any((s) => s != LetterStatus.absent)) {
+      _vibrate(heavy: true);
+    } else if (result.any((st) => st != LetterStatus.absent)) {
       _sounds.correct();
     } else {
       _sounds.wrong();
@@ -194,38 +382,100 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
     setState(() {
       _guesses = guesses;
       _current = '';
-      _finished = finished;
-      _won = won;
     });
-    await widget.store.saveGuesses(_dayKey, guesses);
 
-    if (finished) {
-      final updated = await widget.store.recordFinished(
-        _dayKey,
-        won: won,
-        attempts: guesses.length,
-      );
-      if (mounted) {
-        setState(() => _stats = updated);
+    if (widget.mode == GameMode.daily) {
+      await widget.store.saveGuesses(_dailyKey(), guesses);
+      await widget.store.saveHints(_dailyKey(), _hintsUsed);
+    }
+
+    if (won) {
+      if (isMultiWord(widget.mode)) {
+        _score = _score + 1;
+        _toast(s.correctNext);
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+        if (!mounted || _finished) return;
+        await _startNextWord();
+        return;
       }
-      InterstitialAdManager.instance.onRoundFinished();
-      Future<void>.delayed(const Duration(milliseconds: 950), () async {
-        if (mounted && !_resultShown) {
-          _resultShown = true;
-          await _showResultDialog();
-          if (mounted) {
-            await InterstitialAdManager.instance.showIfAllowed();
-          }
-        }
+      setState(() {
+        _won = true;
+        _finished = true;
       });
+      await _onRunEnded();
+      return;
+    }
+
+    if (widget.mode == GameMode.zen) {
+      return;
+    }
+
+    if (attemptsOut) {
+      if (widget.mode == GameMode.speed) {
+        _toast('${s.skippedWord}: $_answer');
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+        if (!mounted || _finished) return;
+        await _startNextWord();
+        return;
+      }
+      setState(() {
+        _won = false;
+        _finished = true;
+      });
+      await _onRunEnded();
+    }
+  }
+
+  Future<void> _startNextWord() async {
+    if (!mounted) return;
+    setState(() {
+      _level = _level + 1;
+      _guesses = [];
+      _current = '';
+      _hintsUsed = 0;
+      _won = false;
+      _finished = false;
+      _resultShown = false;
+    });
+    await _startRound(resetScore: false);
+  }
+
+  Future<void> _revealZen() async {
+    if (_finished || _loading) return;
+    setState(() {
+      _won = false;
+      _finished = true;
+    });
+    await _onRunEnded();
+  }
+
+  Future<void> _newSession() async {
+    _timer?.cancel();
+    _timer = null;
+    if (!mounted) return;
+    setState(() {
+      _score = 0;
+      _level = 1;
+      _guesses = [];
+      _current = '';
+      _hintsUsed = 0;
+      _won = false;
+      _finished = false;
+      _resultShown = false;
+      _newAchievements = <String>[];
+      _answer = '';
+    });
+    await _startRound(resetScore: true);
+    if (widget.mode == GameMode.speed) {
+      _startTimer();
     }
   }
 
   Map<String, LetterStatus> _keyStatus() {
     final map = <String, LetterStatus>{};
     for (final guess in _guesses) {
-      final statuses = evaluateGuess(_answer, guess);
-      final letters = normalizeArabic(guess).split('');
+      final statuses = evaluateWord(_lang, _answer, guess);
+      final letters = normalizeWord(_lang, guess).split('');
       for (var i = 0; i < letters.length && i < statuses.length; i++) {
         final current = map[letters[i]];
         if (current == null || _rank(statuses[i]) > _rank(current)) {
@@ -251,611 +501,376 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
 
   Future<void> _shareResult() async {
     if (_answer.isEmpty) return;
-    if (_guesses.isEmpty) {
-      _toast('جرّب محاولة الأول وبعدين شارك النتيجة');
-      return;
+    final s = _s;
+    final lang = _lang;
+    String text;
+    if (isSingleWord(widget.mode)) {
+      if (_guesses.isEmpty) {
+        _toast(s.typeMore);
+        return;
+      }
+      final puzzleNo = puzzleNumberFor(DateTime.now().toUtc());
+      final title = widget.mode == GameMode.daily
+          ? '$kAppName — ${modeName(widget.mode, s)} #$puzzleNo'
+          : '$kAppName — ${modeName(widget.mode, s)}';
+      text = buildShareText(
+        puzzleNumber: puzzleNo,
+        guesses: _guesses,
+        answer: _answer,
+        won: _won,
+        maxAttempts: _rules.attempts,
+        title: title,
+        lang: lang,
+      );
+    } else {
+      final label = widget.mode == GameMode.endless
+          ? s.bestWords
+          : (widget.mode == GameMode.speed ? s.bestSpeed : s.bestZen);
+      text = buildSummaryShareText(
+        modeLabel: modeName(widget.mode, s),
+        score: _score,
+        scoreLabel: label,
+        extra: _progress.streak > 0 ? s.streakLine(_progress.streak) : null,
+      );
     }
-    final text = buildShareText(
-      puzzleNumber: _puzzleNumber,
-      guesses: _guesses,
-      answer: _answer,
-      won: _won,
-    );
     try {
       await Share.share(text);
     } catch (_) {
-      if (mounted) _toast('المشاركة مش متاحة على الجهاز');
+      if (mounted) _toast(s.shareResult);
     }
-  }
-
-  void _selectTheme(AppThemeId id) {
-    widget.themeId.value = id;
-    widget.store.saveThemeId(id.name);
-  }
-
-  Future<void> _setSound(bool on) async {
-    setState(() => _soundOn = on);
-    _sounds.enabled = on;
-    await widget.store.saveSoundOn(on);
-    if (on) {
-      _sounds.tap();
-    }
-  }
-
-  Future<void> _checkForUpdate({required bool manual}) async {
-    if (manual) _toast('بتحقق من التحديثات...');
-    final update = await UpdateService.checkForUpdate();
-    if (!mounted) return;
-    if (update == null) {
-      if (manual) _toast('انت على آخر إصدار ($kAppVersion)');
-      return;
-    }
-    if (!manual) {
-      final skipped = await widget.store.loadSkippedUpdate();
-      if (!mounted) return;
-      if (skipped == '${update.tag}|${dateKey(DateTime.now())}') return;
-    }
-    await _showUpdateDialog(update);
-  }
-
-  Future<void> _openUpdateLink(String url) async {
-    try {
-      final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-      if (!ok && mounted) _toast('مش عارف أفتح الرابط');
-    } catch (_) {
-      if (mounted) _toast('مش عارف أفتح الرابط');
-    }
-  }
-
-  Future<void> _showUpdateDialog(AppUpdate update) async {
-    final palette = _palette;
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) {
-        var busy = false;
-        String? status;
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            Future<void> downloadAndInstall() async {
-              if (update.apkUrl == null) {
-                Navigator.pop(ctx);
-                await _openUpdateLink(update.releaseUrl);
-                return;
-              }
-              setDialogState(() {
-                busy = true;
-                status = 'بيحمّل التحديث... 0%';
-              });
-              try {
-                final path = await UpdateService.downloadApk(
-                  update,
-                  onProgress: (p) {
-                    if (!mounted) return;
-                    setDialogState(() => status = 'بيحمّل التحديث... ${(p * 100).round()}%');
-                  },
-                );
-                if (!mounted) return;
-                setDialogState(() => status = 'بيفتح مثبت الأندرويد...');
-                final error = await UpdateService.installApk(path);
-                if (!mounted) return;
-                if (error.isNotEmpty) {
-                  setDialogState(() {
-                    busy = false;
-                    status = error;
-                  });
-                } else if (ctx.mounted) {
-                  Navigator.pop(ctx);
-                }
-              } catch (_) {
-                if (!mounted) return;
-                setDialogState(() {
-                  busy = false;
-                  status = 'مش عارف أحمّل التحديث دلوقتي — جرّب تاني';
-                });
-              }
-            }
-
-            return AlertDialog(
-              title: const Text('فيه تحديث جديد 🎉', textAlign: TextAlign.center),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text('الإصدار الجديد ${update.version} (عندك $kAppVersion)'),
-                    if (update.notes.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Text(update.notes, textAlign: TextAlign.center),
-                    ],
-                    if (status != null) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        status!,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: palette.correct,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: busy
-                      ? null
-                      : () {
-                          widget.store.saveSkippedUpdate(
-                            '${update.tag}|${dateKey(DateTime.now())}',
-                          );
-                          Navigator.pop(ctx);
-                        },
-                  child: const Text('بعدين'),
-                ),
-                ElevatedButton(
-                  onPressed: busy ? null : downloadAndInstall,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: palette.accent,
-                    foregroundColor: palette.accentText,
-                  ),
-                  child: Text(update.apkUrl == null ? 'افتح صفحة التحميل' : 'حمّل وثبّت'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
-
-  void _openSettings() {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) {
-            final palette = paletteFor(widget.themeId.value);
-            return Container(
-              decoration: BoxDecoration(
-                color: palette.sheetBg,
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-              ),
-              child: SafeArea(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 42,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: palette.barEmpty,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: Text(
-                          'الثيم',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w900,
-                            color: palette.dark ? Colors.white : palette.title,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      for (final option in kPalettes)
-                        _ThemeOption(
-                          palette: option,
-                          selected: option.id == widget.themeId.value,
-                          sheetPalette: palette,
-                          onTap: () {
-                            setSheetState(() {});
-                            _selectTheme(option.id);
-                          },
-                        ),
-                      const SizedBox(height: 6),
-                      Divider(color: palette.barEmpty),
-                      SwitchListTile(
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                        secondary: Icon(
-                          _soundOn ? Icons.volume_up_rounded : Icons.volume_off_rounded,
-                          color: palette.correct,
-                        ),
-                        title: Text(
-                          'الأصوات',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w900,
-                            color: palette.dark ? Colors.white : palette.title,
-                          ),
-                        ),
-                        subtitle: Text(
-                          _soundOn ? 'نقرة الحرف + صح/غلط + فوز/خسارة' : 'الصوت مقفول',
-                          style: TextStyle(fontSize: 12, color: palette.subtitle),
-                        ),
-                        value: _soundOn,
-                        activeColor: palette.accent,
-                        onChanged: (value) {
-                          setSheetState(() {});
-                          _setSound(value);
-                        },
-                      ),
-                      Divider(color: palette.barEmpty),
-                      _SettingsTile(
-                        palette: palette,
-                        icon: Icons.system_update_rounded,
-                        label: 'التحقق من التحديثات',
-                        onTap: () {
-                          Navigator.pop(ctx);
-                          _checkForUpdate(manual: true);
-                        },
-                      ),
-                      _SettingsTile(
-                        palette: palette,
-                        icon: Icons.bar_chart_rounded,
-                        label: 'الإحصائيات',
-                        onTap: () {
-                          Navigator.pop(ctx);
-                          _showStatsDialog();
-                        },
-                      ),
-                      _SettingsTile(
-                        palette: palette,
-                        icon: Icons.menu_book_rounded,
-                        label: 'طريقة اللعب',
-                        onTap: () {
-                          Navigator.pop(ctx);
-                          _showHelpDialog();
-                        },
-                      ),
-                      _SettingsTile(
-                        palette: palette,
-                        icon: Icons.person_rounded,
-                        label: 'عن المصمم',
-                        onTap: () {
-                          Navigator.pop(ctx);
-                          Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => AboutPage(themeId: widget.themeId),
-                            ),
-                          );
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
-        );
-      },
-    );
   }
 
   Future<void> _showResultDialog() async {
-    if (!mounted || !_finished || _answer.isEmpty) return;
+    if (!mounted || !_finished) return;
     final palette = _palette;
-    final emojiLines = _guesses
-        .map((g) => evaluateGuess(_answer, g).map((s) => kStatusEmoji[s] ?? '⬜').join())
-        .join('\n');
+    final s = _s;
+    final lang = _lang;
+    final single = isSingleWord(widget.mode);
+    final title = _won
+        ? s.resultWin
+        : (widget.mode == GameMode.speed
+            ? s.timeUp
+            : (single ? s.resultLose : s.sessionSummary));
+    String? emojiLines;
+    if (single && _guesses.isNotEmpty) {
+      emojiLines = _guesses
+          .map((g) => evaluateWord(lang, _answer, g).map((st) => kStatusEmoji[st] ?? '⬜').join())
+          .join('\n');
+    }
+    final newAch = List<String>.from(_newAchievements);
+    final firstAch = newAch.isNotEmpty ? newAch.first : null;
+    final displayName = _playerName.trim().isEmpty ? (s.isAr ? 'لاعب' : 'Player') : _playerName.trim();
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(_won ? 'برافو! 🎉' : 'خيرها في غيرها', textAlign: TextAlign.center),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('الكلمة كانت'),
-            const SizedBox(height: 4),
-            Text(
-              _answer,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 32,
-                fontWeight: FontWeight.w900,
-                letterSpacing: 6,
-                color: palette.correct,
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              _won
-                  ? 'خمّنتها في ${_guesses.length} من $kMaxAttempts محاولات'
-                  : 'المحاولات خلصت النهارده — كلمة جديدة بكرة',
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: palette.panel,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(
-                emojiLines,
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 20, height: 0.95),
-              ),
-            ),
-            const SizedBox(height: 14),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                onPressed: _shareResult,
-                icon: const Icon(Icons.share_rounded),
-                label: const Text('شارك النتيجة'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: palette.accent,
-                  foregroundColor: palette.accentText,
-                  minimumSize: const Size(0, 48),
-                  textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('تمام', style: TextStyle(fontWeight: FontWeight.w900)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showStatsDialog() {
-    final palette = _palette;
-    final total = _stats.played;
-    final winPct = total == 0 ? 0 : ((_stats.wins / total) * 100).round();
-    final dist = List<int>.from(_stats.distribution);
-    while (dist.length < kMaxAttempts) {
-      dist.add(0);
-    }
-    final maxDist = dist.fold<int>(0, (prev, item) => item > prev ? item : prev);
-
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('إحصائياتك', textAlign: TextAlign.center),
+        title: Text(title, textAlign: TextAlign.center),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                children: [
-                  _StatBox(palette: palette, value: '$total', label: 'لعبت'),
-                  _StatBox(palette: palette, value: '$winPct%', label: 'فوز'),
-                  _StatBox(palette: palette, value: '${_stats.currentStreak}', label: 'سلسلة'),
-                  _StatBox(palette: palette, value: '${_stats.maxStreak}', label: 'أطول سلسلة'),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Align(
-                alignment: Alignment.centerRight,
-                child: Text(
-                  'توزيع المحاولات',
+              if (single) ...[
+                Text(s.wordWas),
+                const SizedBox(height: 4),
+                Text(
+                  _answer,
+                  textAlign: TextAlign.center,
                   style: TextStyle(
+                    fontSize: 30,
                     fontWeight: FontWeight.w900,
-                    color: palette.dark ? Colors.white : palette.title,
+                    letterSpacing: 4,
+                    color: palette.correct,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  _won ? s.solvedIn(_guesses.length, _rules.attempts) : s.attemptsOver(_rules.attempts),
+                  textAlign: TextAlign.center,
+                ),
+              ] else ...[
+                Text(
+                  s.scoreLine(_score),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: palette.correct),
+                ),
+                if (hasHighScore(widget.mode) && _best > 0) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    '${widget.mode == GameMode.endless ? s.bestWords : (widget.mode == GameMode.speed ? s.bestSpeed : s.bestZen)}: $_best',
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+                if (widget.mode == GameMode.zen && _answer.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text('${s.wordWas}: $_answer', textAlign: TextAlign.center),
+                ],
+              ],
+              if (emojiLines != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(color: palette.panel, borderRadius: BorderRadius.circular(12)),
+                  child: Text(
+                    emojiLines,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 20, height: 0.95),
+                  ),
+                ),
+              ],
+              if (widget.mode == GameMode.daily) ...[
+                const SizedBox(height: 8),
+                Text(
+                  s.dailyDone,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: palette.subtitle),
+                ),
+              ],
+              if (newAch.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  s.unlockedAchievement,
+                  style: TextStyle(fontWeight: FontWeight.w900, color: palette.present),
+                ),
+                for (final id in newAch)
+                  Text('🏆 ${achievementTitle(id, lang)}', textAlign: TextAlign.center),
+              ],
+              const SizedBox(height: 8),
+              Text(
+                'LV ${_progress.level} · ${titleForLevel(_progress.level, lang)} · ${_progress.xp} XP',
+                style: TextStyle(fontSize: 12, color: palette.subtitle),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: _shareResult,
+                  icon: const Icon(Icons.share_rounded),
+                  label: Text(s.shareResult),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: palette.accent,
+                    foregroundColor: palette.accentText,
+                    minimumSize: const Size(0, 46),
+                    textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
-              for (var i = 0; i < kMaxAttempts; i++)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 3),
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: 20,
-                        child: Text(
-                          '${i + 1}',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                      ),
-                      Expanded(
-                        child: LayoutBuilder(
-                          builder: (c, constraints) {
-                            final frac = maxDist == 0 ? 0.0 : dist[i] / maxDist;
-                            final width = 34 + (constraints.maxWidth - 34) * frac * 0.92;
-                            return Align(
-                              alignment: Alignment.centerRight,
-                              child: Container(
-                                width: width,
-                                height: 26,
-                                decoration: BoxDecoration(
-                                  color: dist[i] == 0 ? palette.barEmpty : palette.correct,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                alignment: Alignment.center,
-                                child: Text(
-                                  '${dist[i]}',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w900,
-                                    color: dist[i] == 0 ? palette.subtitle : palette.correctText,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                    ],
+              if (firstAch != null) ...[
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      showAchievementCardDialog(
+                        context,
+                        palette: palette,
+                        s: s,
+                        achievementId: firstAch,
+                        playerName: displayName,
+                        level: _progress.level,
+                      );
+                    },
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: palette.icon,
+                      side: BorderSide(color: palette.cardBorder),
+                      minimumSize: const Size(0, 44),
+                    ),
+                    icon: const Icon(Icons.emoji_events_rounded),
+                    label: Text(s.shareCard),
                   ),
                 ),
+              ],
             ],
           ),
         ),
         actions: [
+          if (widget.mode != GameMode.daily)
+            TextButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                _newSession();
+              },
+              child: Text(s.newRound, style: const TextStyle(fontWeight: FontWeight.w900)),
+            ),
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('تمام', style: TextStyle(fontWeight: FontWeight.w900)),
+            child: Text(s.done, style: const TextStyle(fontWeight: FontWeight.w900)),
           ),
         ],
       ),
     );
   }
 
-  void _showHelpDialog() {
-    final palette = _palette;
-    showDialog<void>(
+  Future<void> _openStats() async {
+    final stats = await widget.store.loadStats();
+    if (!mounted) return;
+    await showStatsDialog(context, _palette, stats, _s);
+  }
+
+  void _openSettings() {
+    showSettingsSheet(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('طريقة اللعب', textAlign: TextAlign.center),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('خمّن كلمة اليوم في $kMaxAttempts محاولات. كل كلمة 5 حروف، وأول $kFixedPrefix حروف مثبتة من البداية.'),
-              const SizedBox(height: 10),
-              _HelpRow(color: palette.correct, text: 'الحرف في مكانه الصح'),
-              _HelpRow(color: palette.present, text: 'الحرف موجود في الكلمة بس في مكان تاني'),
-              _HelpRow(color: palette.absent, text: 'الحرف مش موجود في الكلمة'),
-              const SizedBox(height: 10),
-              const Text('زر «تلميح 💡» بيثبّت الحرف اللي بعده صح — تلميحين في الجولة خلاص والباقي انت تخمنه.'),
-              const SizedBox(height: 10),
-              const Text('كلمة جديدة كل يوم — تقدر تشارك نتيجتك مع صحابك من غير ما تفضح الكلمة.'),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('تمام', style: TextStyle(fontWeight: FontWeight.w900)),
-          ),
-        ],
+      store: widget.store,
+      themeId: widget.themeId,
+      lang: widget.lang,
+      onStats: _openStats,
+      onAchievements: () => showAchievementsDialog(
+        context,
+        palette: _palette,
+        s: _s,
+        progress: _progress,
+        playerName: _playerName,
+      ),
+      onLeaderboard: () => showLeaderboardSheet(
+        context: context,
+        store: widget.store,
+        palette: _palette,
+        lang: _lang,
+        s: _s,
+        initialMode: widget.mode,
+      ),
+      onHelp: () => showHelpDialog(context, _palette, _s),
+      onAbout: () => Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => AboutPage(themeId: widget.themeId)),
       ),
     );
   }
 
-  Widget _buildHeader(AppPalette palette) {
+  Widget _buildHeader(AppPalette palette, AppStrings s) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(6, 4, 6, 0),
+      padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
       child: Row(
         children: [
           IconButton(
-            tooltip: 'الإعدادات',
-            onPressed: _openSettings,
-            icon: Icon(Icons.settings_rounded, color: palette.icon),
+            tooltip: s.back,
+            onPressed: () => Navigator.of(context).maybePop(),
+            icon: Icon(Icons.arrow_back_rounded, color: palette.icon),
           ),
           Expanded(
             child: Text(
-              kAppName,
+              modeName(widget.mode, s),
               textAlign: TextAlign.center,
               style: TextStyle(
-                fontSize: 26,
+                fontSize: 22,
                 fontWeight: FontWeight.w900,
-                letterSpacing: 1,
                 color: palette.title,
               ),
             ),
           ),
           IconButton(
-            tooltip: 'مشاركة النتيجة',
-            onPressed: _shareResult,
-            icon: Icon(Icons.share_rounded, color: palette.icon),
+            tooltip: s.settings,
+            onPressed: _openSettings,
+            icon: Icon(Icons.settings_rounded, color: palette.icon),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildStatusLine(AppPalette palette) {
-    final used = _guesses.length;
-    final attemptNo = (_guesses.length + 1).clamp(1, kMaxAttempts);
-    final String line;
-    if (_finished) {
-      line = _won
-          ? 'خلصتها في $used ${used == 1 ? 'محاولة' : 'محاولات'}'
-          : 'المحاولات خلصت النهارده';
+  Widget _buildStatusLine(AppPalette palette, AppStrings s) {
+    final rules = _rules;
+    String line;
+    if (widget.mode == GameMode.speed) {
+      line = '${s.secondsLine(_secondsLeft)} · ${s.wordsLine(_score)}';
+    } else if (widget.mode == GameMode.endless) {
+      line = '${s.levelLine(_level)} · ${s.wordsLine(_score)}';
+    } else if (widget.mode == GameMode.zen) {
+      line = s.wordsLine(_score);
+    } else if (_finished) {
+      line = _won ? s.solvedIn(_guesses.length, rules.attempts) : s.attemptsOver(rules.attempts);
     } else {
-      line = 'محاولة $attemptNo من $kMaxAttempts';
+      final attemptNo = (_guesses.length + 1).clamp(1, rules.attempts).toInt();
+      line = s.attemptOf(attemptNo, rules.attempts);
     }
+    final used = _guesses.length;
     return Padding(
       padding: const EdgeInsets.only(top: 2, bottom: 8),
       child: Column(
         children: [
           Text(
             line,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w800,
-              color: palette.subtitle,
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: palette.subtitle),
+          ),
+          if (isSingleWord(widget.mode)) ...[
+            const SizedBox(height: 6),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: List.generate(rules.attempts, (i) {
+                final filled = i < used;
+                final color = filled
+                    ? (_finished && _won && i == used - 1 ? palette.correct : palette.present)
+                    : palette.barEmpty;
+                return Container(
+                  width: 16,
+                  height: 6,
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                  decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(3)),
+                );
+              }),
             ),
-          ),
-          const SizedBox(height: 6),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: List.generate(kMaxAttempts, (i) {
-              final filled = i < used;
-              final color = filled
-                  ? (_finished && _won && i == used - 1 ? palette.correct : palette.present)
-                  : palette.barEmpty;
-              return Container(
-                width: 16,
-                height: 6,
-                margin: const EdgeInsets.symmetric(horizontal: 3),
-                decoration: BoxDecoration(
-                  color: color,
-                  borderRadius: BorderRadius.circular(3),
-                ),
-              );
-            }),
-          ),
+          ],
         ],
       ),
     );
   }
 
-  Widget _buildBoard(AppPalette palette) {
+  Widget _buildBoard(AppPalette palette, AppStrings s) {
+    final rules = _rules;
+    final maxRows = rules.attempts > 6 ? 6 : rules.attempts;
+    final totalRows = _guesses.length + (_finished ? 0 : 1);
+    final start = totalRows > maxRows ? totalRows - maxRows : 0;
+
+    final rowLetters = <String>[];
+    final rowStatus = <List<LetterStatus>?>[];
+    final rowLocked = <int>[];
+    for (var r = 0; r < maxRows; r++) {
+      final idx = start + r;
+      if (idx < _guesses.length) {
+        final g = _guesses[idx];
+        rowLetters.add(g);
+        rowStatus.add(evaluateWord(_lang, _answer, g));
+        rowLocked.add(0);
+      } else if (idx == _guesses.length && !_finished) {
+        final locked = _lockedCount;
+        final prefix = lockedPrefixFor(_lang, _answer, locked);
+        final typedNorm = normalizeWord(_lang, _current);
+        rowLetters.add(prefix + typedNorm);
+        rowStatus.add(null);
+        rowLocked.add(locked);
+      } else {
+        rowLetters.add('');
+        rowStatus.add(null);
+        rowLocked.add(0);
+      }
+    }
+
     return LayoutBuilder(
       builder: (context, constraints) {
         const gap = 6.0;
         final byWidth = (constraints.maxWidth - gap * 10 - 16) / kWordLength;
-        final byHeight = (constraints.maxHeight - gap * 12 - 12) / kMaxAttempts;
+        final byHeight = (constraints.maxHeight - gap * 12 - 12) / maxRows;
         final size = math.min(byWidth, byHeight).clamp(30.0, 64.0).toDouble();
         final rows = <Widget>[];
-        for (var r = 0; r < kMaxAttempts; r++) {
-          String letters = '';
-          List<LetterStatus>? statuses;
-          var locked = 0;
-          if (r < _guesses.length) {
-            letters = _guesses[r];
-            statuses = evaluateGuess(_answer, letters);
-          } else if (r == _guesses.length && !_finished) {
-            locked = _lockedCount;
-            letters = fixedPrefixOf(_answer, locked) + _current;
-          }
-          final String rowLetters = letters;
-          final List<LetterStatus>? rowStatuses = statuses;
-          final int rowLocked = locked;
+        for (var r = 0; r < maxRows; r++) {
+          final letters = rowLetters[r];
+          final statuses = rowStatus[r];
+          final locked = rowLocked[r];
           rows.add(
             Padding(
               padding: const EdgeInsets.symmetric(vertical: gap / 2),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: List.generate(kWordLength, (i) {
-                  final letter = i < rowLetters.length ? rowLetters[i] : '';
-                  final status = (rowStatuses != null && i < rowStatuses.length)
-                      ? rowStatuses[i]
+                  final letter = i < letters.length ? letters[i] : '';
+                  final status = (statuses != null && i < statuses.length)
+                      ? statuses[i]
                       : LetterStatus.unknown;
                   return Padding(
                     padding: const EdgeInsets.symmetric(horizontal: gap / 2),
-                    child: _LetterTile(
+                    child: LetterTile(
                       key: ValueKey<String>('tile_${r}_$i'),
                       letter: letter,
                       status: status,
-                      locked: rowLocked > 0 && i < rowLocked,
+                      locked: locked > 0 && i < locked,
                       size: size,
                       palette: palette,
                     ),
@@ -870,8 +885,10 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildKeyboard(AppPalette palette) {
+  Widget _buildKeyboard(AppPalette palette, AppStrings s) {
     final keyStatus = _keyStatus();
+    final rows = keyboardRowsFor(_lang);
+    final showHint = _rules.maxHints > 0;
     return Container(
       padding: const EdgeInsets.fromLTRB(4, 8, 4, 10),
       decoration: BoxDecoration(
@@ -881,7 +898,7 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          for (final row in kKeyboardRows)
+          for (final row in rows)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 2.5, horizontal: 2),
               child: Row(
@@ -890,10 +907,10 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
                     Expanded(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 1.5),
-                        child: _KeyButton(
+                        child: KeyButton(
                           palette: palette,
                           label: letter,
-                          status: keyStatus[normalizeArabic(letter)] ?? LetterStatus.unknown,
+                          status: keyStatus[normalizeWord(_lang, letter)] ?? LetterStatus.unknown,
                           onTap: () => _onKey(letter),
                         ),
                       ),
@@ -909,7 +926,7 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
                   flex: 2,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 1.5),
-                    child: _KeyButton(
+                    child: KeyButton(
                       palette: palette,
                       icon: Icons.backspace_outlined,
                       muted: true,
@@ -917,26 +934,27 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
-                Expanded(
-                  flex: 3,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 1.5),
-                    child: _KeyButton(
-                      palette: palette,
-                      label: 'تلميح 💡',
-                      wide: true,
-                      muted: _lockedCount >= kWordLength,
-                      onTap: _useHint,
+                if (showHint)
+                  Expanded(
+                    flex: 3,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 1.5),
+                      child: KeyButton(
+                        palette: palette,
+                        label: s.hintButton,
+                        wide: true,
+                        muted: _lockedCount >= kWordLength || _hintsUsed >= _rules.maxHints,
+                        onTap: _useHint,
+                      ),
                     ),
                   ),
-                ),
                 Expanded(
                   flex: 5,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 1.5),
-                    child: _KeyButton(
+                    child: KeyButton(
                       palette: palette,
-                      label: 'إدخال',
+                      label: s.enterButton,
                       wide: true,
                       onTap: _onEnter,
                     ),
@@ -950,35 +968,53 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildFinishedBar(AppPalette palette) {
+  Widget _buildFinishedBar(AppPalette palette, AppStrings s) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
       child: Row(
         children: [
-          Expanded(
-            child: ElevatedButton.icon(
-              onPressed: _shareResult,
-              icon: const Icon(Icons.share_rounded),
-              label: const Text('شارك النتيجة'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: palette.accent,
-                foregroundColor: palette.accentText,
-                minimumSize: const Size(0, 52),
-                textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          if (widget.mode != GameMode.daily) ...[
+            Expanded(
+              child: ElevatedButton.icon(
+                onPressed: _newSession,
+                icon: const Icon(Icons.refresh_rounded),
+                label: Text(s.newRound),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: palette.accent,
+                  foregroundColor: palette.accentText,
+                  minimumSize: const Size(0, 52),
+                  textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                ),
               ),
             ),
-          ),
-          const SizedBox(width: 10),
-          OutlinedButton(
-            onPressed: _showStatsDialog,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: palette.icon,
-              side: BorderSide(color: palette.cardBorder),
-              minimumSize: const Size(0, 52),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            const SizedBox(width: 8),
+          ],
+          if (widget.mode == GameMode.daily)
+            Expanded(
+              child: ElevatedButton.icon(
+                onPressed: _shareResult,
+                icon: const Icon(Icons.share_rounded),
+                label: Text(s.shareResult),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: palette.accent,
+                  foregroundColor: palette.accentText,
+                  minimumSize: const Size(0, 52),
+                  textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                ),
+              ),
             ),
-            child: const Text('إحصائيات', style: TextStyle(fontWeight: FontWeight.w900)),
+          if (widget.mode != GameMode.daily)
+            IconButton(
+              tooltip: s.shareResult,
+              onPressed: _shareResult,
+              icon: Icon(Icons.share_rounded, color: palette.icon),
+            ),
+          IconButton(
+            tooltip: s.stats,
+            onPressed: _openStats,
+            icon: Icon(Icons.bar_chart_rounded, color: palette.icon),
           ),
         ],
       ),
@@ -991,373 +1027,42 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
       valueListenable: widget.themeId,
       builder: (context, id, _) {
         final palette = paletteFor(id);
-        return Container(
-          decoration: BoxDecoration(gradient: palette.gradient),
-          child: Scaffold(
-            backgroundColor: Colors.transparent,
-            body: SafeArea(
-              child: _loading
-                  ? Center(child: CircularProgressIndicator(color: palette.accent))
-                  : Column(
-                      children: [
-                        _buildHeader(palette),
-                        _buildStatusLine(palette),
-                        Expanded(child: Center(child: _buildBoard(palette))),
-                        if (_finished) _buildFinishedBar(palette) else _buildKeyboard(palette),
-                        const GameBannerAd(),
-                      ],
-                    ),
-            ),
-          ),
+        return ValueListenableBuilder<AppLanguage>(
+          valueListenable: widget.lang,
+          builder: (context, lang, _) {
+            final s = AppStrings(lang);
+            return Container(
+              decoration: BoxDecoration(gradient: palette.gradient),
+              child: Scaffold(
+                backgroundColor: Colors.transparent,
+                body: SafeArea(
+                  child: _loading
+                      ? Center(child: CircularProgressIndicator(color: palette.accent))
+                      : Column(
+                          children: [
+                            _buildHeader(palette, s),
+                            _buildStatusLine(palette, s),
+                            Expanded(child: Center(child: _buildBoard(palette, s))),
+                            if (widget.mode == GameMode.zen && !_finished)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 4),
+                                child: TextButton.icon(
+                                  onPressed: _revealZen,
+                                  style: TextButton.styleFrom(foregroundColor: palette.title),
+                                  icon: const Icon(Icons.visibility_rounded),
+                                  label: Text(s.revealAnswer),
+                                ),
+                              ),
+                            if (_finished) _buildFinishedBar(palette, s) else _buildKeyboard(palette, s),
+                            const GameBannerAd(),
+                          ],
+                        ),
+                ),
+              ),
+            );
+          },
         );
       },
-    );
-  }
-}
-
-class _LetterTile extends StatelessWidget {
-  final String letter;
-  final LetterStatus status;
-  final bool locked;
-  final double size;
-  final AppPalette palette;
-  const _LetterTile({
-    super.key,
-    required this.letter,
-    required this.status,
-    this.locked = false,
-    required this.size,
-    required this.palette,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final hasLetter = letter.isNotEmpty;
-    Color bg = palette.correct;
-    Color border = palette.correct;
-    Color fg = palette.correctText;
-    switch (status) {
-      case LetterStatus.correct:
-        bg = palette.correct;
-        border = palette.correct;
-        fg = palette.correctText;
-        break;
-      case LetterStatus.present:
-        bg = palette.present;
-        border = palette.present;
-        fg = palette.presentText;
-        break;
-      case LetterStatus.absent:
-        bg = palette.absent;
-        border = palette.absent;
-        fg = palette.absentText;
-        break;
-      case LetterStatus.unknown:
-        bg = palette.tileEmpty;
-        border = hasLetter ? palette.tileBorderFilled : palette.tileBorderEmpty;
-        fg = palette.tileText;
-        if (locked) {
-          bg = palette.correct.withOpacity(0.25);
-          border = palette.correct;
-          fg = palette.dark ? Colors.white : palette.title;
-        }
-        break;
-    }
-    final box = Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: border,
-          width: hasLetter && status == LetterStatus.unknown ? 2 : 1.5,
-        ),
-      ),
-      alignment: Alignment.center,
-      child: hasLetter
-          ? Text(
-              letter,
-              style: TextStyle(
-                fontSize: size * 0.52,
-                fontWeight: FontWeight.w900,
-                color: fg,
-                height: 1.05,
-              ),
-            )
-          : null,
-    );
-    if (status == LetterStatus.unknown) return box;
-    return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: 0, end: 1),
-      duration: const Duration(milliseconds: 420),
-      curve: Curves.easeInOut,
-      builder: (context, t, _) {
-        final scale = ((t - 0.5).abs() * 2).clamp(0.08, 1.0).toDouble();
-        return Transform.scale(scaleY: scale, child: box);
-      },
-    );
-  }
-}
-
-class _KeyButton extends StatelessWidget {
-  final AppPalette palette;
-  final String? label;
-  final IconData? icon;
-  final LetterStatus status;
-  final VoidCallback? onTap;
-  final bool wide;
-  final bool muted;
-
-  const _KeyButton({
-    required this.palette,
-    this.label,
-    this.icon,
-    this.status = LetterStatus.unknown,
-    this.onTap,
-    this.wide = false,
-    this.muted = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    Color bg = palette.keyBg;
-    Color fg = palette.keyText;
-    switch (status) {
-      case LetterStatus.correct:
-        bg = palette.correct;
-        fg = palette.correctText;
-        break;
-      case LetterStatus.present:
-        bg = palette.present;
-        fg = palette.presentText;
-        break;
-      case LetterStatus.absent:
-        bg = palette.keyAbsentBg;
-        fg = palette.keyAbsentText;
-        break;
-      case LetterStatus.unknown:
-        if (muted) {
-          bg = palette.keyMutedBg;
-          fg = palette.keyMutedText;
-        } else if (wide) {
-          bg = palette.accent;
-          fg = palette.accentText;
-        } else {
-          bg = palette.keyBg;
-          fg = palette.keyText;
-        }
-        break;
-    }
-    return Material(
-      color: bg,
-      borderRadius: BorderRadius.circular(10),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: onTap,
-        child: SizedBox(
-          height: 54,
-          child: Center(
-            child: icon != null
-                ? Icon(icon, size: 24, color: fg)
-                : Text(
-                    label ?? '',
-                    style: TextStyle(
-                      fontSize: wide ? 17 : 21,
-                      fontWeight: FontWeight.w900,
-                      color: fg,
-                      height: 1.1,
-                    ),
-                  ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ThemeOption extends StatelessWidget {
-  final AppPalette palette;
-  final AppPalette sheetPalette;
-  final bool selected;
-  final VoidCallback onTap;
-
-  const _ThemeOption({
-    required this.palette,
-    required this.sheetPalette,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: selected ? sheetPalette.accent.withOpacity(0.18) : sheetPalette.panel,
-        borderRadius: BorderRadius.circular(14),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(14),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: selected ? sheetPalette.accent : sheetPalette.cardBorder,
-                width: selected ? 2 : 1,
-              ),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 26,
-                  height: 26,
-                  decoration: BoxDecoration(
-                    gradient: palette.gradient,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: palette.cardBorder),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                _Dot(color: palette.correct),
-                const SizedBox(width: 4),
-                _Dot(color: palette.present),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        palette.name,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w900,
-                          fontSize: 15,
-                          color: sheetPalette.dark ? Colors.white : sheetPalette.title,
-                        ),
-                      ),
-                      Text(
-                        palette.tagline,
-                        style: TextStyle(fontSize: 11, color: sheetPalette.subtitle),
-                      ),
-                    ],
-                  ),
-                ),
-                if (selected)
-                  Icon(Icons.check_circle_rounded, color: sheetPalette.accent, size: 22),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _Dot extends StatelessWidget {
-  final Color color;
-  const _Dot({required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 14,
-      height: 14,
-      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-    );
-  }
-}
-
-class _SettingsTile extends StatelessWidget {
-  final AppPalette palette;
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-
-  const _SettingsTile({
-    required this.palette,
-    required this.icon,
-    required this.label,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-      leading: Icon(icon, color: palette.correct),
-      title: Text(
-        label,
-        style: TextStyle(
-          fontWeight: FontWeight.w900,
-          color: palette.dark ? Colors.white : palette.title,
-        ),
-      ),
-      trailing: Icon(Icons.chevron_left_rounded, color: palette.subtitle),
-      onTap: onTap,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-    );
-  }
-}
-
-class _StatBox extends StatelessWidget {
-  final AppPalette palette;
-  final String value;
-  final String label;
-  const _StatBox({required this.palette, required this.value, required this.label});
-
-  @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 3),
-        child: Column(
-          children: [
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w900,
-                color: palette.correct,
-              ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                color: palette.subtitle,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _HelpRow extends StatelessWidget {
-  final Color color;
-  final String text;
-  const _HelpRow({required this.color, required this.text});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          Container(
-            width: 20,
-            height: 20,
-            decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(6)),
-          ),
-          const SizedBox(width: 10),
-          Expanded(child: Text(text)),
-        ],
-      ),
     );
   }
 }

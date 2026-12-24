@@ -1,57 +1,88 @@
-# نشر ملف الكلمات على Cloudflare Pages
+# نشر الكلمات ولوحة الترتيب على Cloudflare
 
-المجلد ده هو محتوى موقع Pages بالكامل (`words.json` + `_headers`).
+المجلد ده فيه حاجتين:
 
-## طريقة 1: من لوحة Cloudflare (بدون أوامر)
+1. `words.json` + `_headers` → موقع Pages للكلمات (قواميس عربي وإنجليزي).
+2. `worker/` → Cloudflare Worker + D1 لـ«لوحة الترتيب» الأسبوعية.
 
-1. Cloudflare Dashboard ← Workers & Pages ← Create ← Pages ← Upload assets.
-2. اسم المشروع: `mg-wordgame` (كده الرابط يطلع `https://mg-wordgame.pages.dev`).
-3. ارفع ملفين: `words.json` و `_headers` من المجلد ده (أو ارفع المجلد كله مضغوط).
-4. بعد النشر افتح `https://mg-wordgame.pages.dev/words.json` للتأكد إن الكلمات راجعة.
+## 1) ملف الكلمات (Cloudflare Pages)
 
-## طريقة 2: بـ Wrangler
+### طريقة النشر السريعة
+
+من لوحة Cloudflare: Workers & Pages ← Create ← Pages ← Upload assets.
+اسم المشروع `mg-wordgame` عشان الرابط يطلع `https://mg-wordgame.pages.dev`.
+
+أو من الطرفية:
 
 ```bash
 cd cloudflare
 npx wrangler pages deploy . --project-name mg-wordgame
 ```
 
-## طريقة 3: داخل مشروع موجود (مثلاً almaster-admin)
+التطبيق بيقرأ `https://mg-wordgame.pages.dev/words.json` افتراضيًا (أو `--dart-define=WORDS_URL=...`)، ولو مفيش نت بيشتغل بالنسخة المدمجة `app/assets/words.json`.
 
-ارفع `words.json` جوه مجلد `admin/` عندك (هيتنشر مع النشر التلقائي) واستخدم الرابط:
-
-`https://<نطاق مشروعك>/words.json`
-
-وبعدها ابني التطبيق بـ:
-
-```bash
-flutter build apk --release --dart-define=WORDS_URL=https://<النطاق>/words.json
-```
-
-## شكل الملف
+### شكل الملف v2
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "updated": "2026-12-24",
   "words": [
     {"w": "مدرسة", "date": "2026-12-24"},
-    {"w": "جامعة", "date": "2026-12-25"},
-    {"w": "سيارة"}
+    {"w": "جامعة"}
   ],
-  "accepted": ["ساعات", "جديدة", "قديمة"]
+  "accepted": ["ساعات", "جديدة"],
+  "en": {
+    "words": ["APPLE", "HOUSE", "TIGER"],
+    "accepted": ["ABOUT", "ALLEY"]
+  }
 }
 ```
 
-- `words`: الكلمات اليومية. اللي عليها `date` (بتوقيت الجهاز، بصيغة `YYYY-MM-DD`) هي اللي بتظهر في اليوم ده؛ ولو مفيش تاريخ مطابق بيختار التطبيق من القائمة بترتيب اليوم (تقسيم على عدد الكلمات).
-- `accepted`: كلمات إضافية مقبولة كمحاولة (اختياري). كل الكلمات لازم تكون 5 حروف بالكتابة العادية.
-- بعد أي تعديل على `words.json` في الريبو، انسخه على Cloudflare (ارفع `cloudflare/words.json` بعد ما تعدّل النسختين).
+- `words` + `accepted` = القاموس العربي (نفس صيغة v1 بالظبط، أي ملف قديم v1 لسه شغال والتطبيق بياخد الإنجليزي من النسخة المدمجة).
+- `en.words` = إجابات إنجليزي بحروف كبيرة كلها 5 حروف، و`en.accepted` = كلمات إنجليزي مقبولة كتخمين.
+- الترتيب مهم: الكلمات الشائعة/السهلة في الأول (التطبيق يقسمها لـ3 مستويات صعوبة بالترتيب: الثلث الأول سهل، التاني متوسط، التالت صعب).
+- `date` اختياري على الكلمات: اللي عليها تاريخ اليوم بتوقيت UTC تبقى كلمة «تحدي اليوم».
+- أي كلمة مش 5 حروف بعد التطبيع بتتجاهل تلقائيًا.
 
-## ملاحظة تلقائية (اختياري)
+## 2) لوحة الترتيب (Cloudflare Worker + D1)
 
-لو عايز النشر يحصل لوحده مع كل تعديل، شغّل من جذر الريبو:
+الخادم كامل في مجلد `worker/`: `index.js` + `schema.sql` + `wrangler.toml`.
+
+### خطوات النشر مرة واحدة
 
 ```bash
-npx wrangler pages deploy cloudflare --project-name mg-wordgame
+# 1) من مجلد worker
+cd cloudflare/worker
+
+# 2) اعمل قاعدة D1 (الأمر بيطبع database_id — انسخه في wrangler.toml)
+npx wrangler d1 create mg-wordgame-db
+
+# 3) اعمل الجداول على القاعدة الحقيقية
+npx wrangler d1 execute mg-wordgame-db --remote --file schema.sql
+
+# 4) انشر الـWorker (لازم تسجل دخول بـ npx wrangler login)
+npx wrangler deploy
 ```
-أو اربط الريبو بمشروع Pages (Build command: فاضية، Output directory: `cloudflare`).
+
+الـWorker بيطلع على رابط شبه: `https://mg-wordgame-api.<حسابك>.workers.dev`.
+
+### ربط التطبيق بالخادم
+
+أغلب الظن الرابط الافتراضي في `app/lib/src/leaderboard_service.dart` هو:
+`https://mg-wordgame-api.mohamed-elhon.workers.dev`
+
+- لو رابطك مختلف، ابني التطبيق بـ:
+  `flutter build apk --release --dart-define=LEADERBOARD_URL=https://<رابطك>`
+- أو عدّل الرابط الافتراضي في `lib/src/leaderboard_service.dart`.
+
+### الـAPI
+
+- `GET /api/health` → `{"ok":true}`
+- `GET /api/leaderboard?mode=classic&lang=ar&season=2026-W52&limit=20` → `{"entries":[{"name","score","updated_at"}]}`
+- `POST /api/score` بالجسم:
+  `{"name":"محمد","mode":"speed","lang":"ar","score":7,"season":"2026-W52","device":"<معرف الجهاز>"}`
+
+النتيجة بتتخزن أحسن نتيجة لكل جهاز في كل نمط/لغة/موسم (أسبوع ISO)، والموسم بيتحسب في التطبيق تلقائيًا.
+
+ملاحظة: لو الـWorker لسه مش منشور أو مفيش نت، اللعبة شغالة عادي ولوحة الترتيب بتقول إنها مش متاحة — مفيش أي تعطيل.

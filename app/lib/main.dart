@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'src/ads.dart';
-import 'src/game_logic.dart';
+import 'src/l10n.dart';
 import 'src/start_page.dart';
 import 'src/stats_store.dart';
 import 'src/theme.dart';
@@ -13,13 +13,21 @@ Future<void> main() async {
   unawaited(initAds());
   final store = GameStore();
   final initialId = themeIdFromName(await store.loadThemeId());
-  runApp(WordGameApp(store: store, initialThemeId: initialId));
+  final initialLang = await store.loadLanguage();
+  runApp(WordGameApp(store: store, initialThemeId: initialId, initialLang: initialLang));
 }
 
 class WordGameApp extends StatefulWidget {
   final GameStore store;
   final AppThemeId initialThemeId;
-  const WordGameApp({super.key, required this.store, required this.initialThemeId});
+  final AppLanguage initialLang;
+
+  const WordGameApp({
+    super.key,
+    required this.store,
+    required this.initialThemeId,
+    required this.initialLang,
+  });
 
   @override
   State<WordGameApp> createState() => _WordGameAppState();
@@ -27,16 +35,19 @@ class WordGameApp extends StatefulWidget {
 
 class _WordGameAppState extends State<WordGameApp> {
   late final ValueNotifier<AppThemeId> _themeId;
+  late final ValueNotifier<AppLanguage> _lang;
 
   @override
   void initState() {
     super.initState();
     _themeId = ValueNotifier<AppThemeId>(widget.initialThemeId);
+    _lang = ValueNotifier<AppLanguage>(widget.initialLang);
   }
 
   @override
   void dispose() {
     _themeId.dispose();
+    _lang.dispose();
     super.dispose();
   }
 
@@ -46,16 +57,21 @@ class _WordGameAppState extends State<WordGameApp> {
       valueListenable: _themeId,
       builder: (context, id, _) {
         final palette = paletteFor(id);
-        return MaterialApp(
-          title: kAppName,
-          debugShowCheckedModeBanner: false,
-          theme: buildAppTheme(palette),
-          themeMode: ThemeMode.light,
-          builder: (context, child) => Directionality(
-            textDirection: TextDirection.rtl,
-            child: child ?? const SizedBox.shrink(),
-          ),
-          home: StartPage(store: widget.store, themeId: _themeId),
+        return ValueListenableBuilder<AppLanguage>(
+          valueListenable: _lang,
+          builder: (context, lang, _) {
+            return MaterialApp(
+              title: 'Kalimat | كلمات',
+              debugShowCheckedModeBanner: false,
+              theme: buildAppTheme(palette),
+              themeMode: ThemeMode.light,
+              builder: (context, child) => Directionality(
+                textDirection: lang.direction,
+                child: child ?? const SizedBox.shrink(),
+              ),
+              home: StartPage(store: widget.store, themeId: _themeId, lang: _lang),
+            );
+          },
         );
       },
     );

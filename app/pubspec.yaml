@@ -1,7 +1,7 @@
 name: wordgame
-description: "كلمة اليوم — لعبة تخمين كلمة عربية من 5 حروف (زي Wordle) لكل يوم"
+description: "Kalimat | كلمات — لعبة تخمين كلمات عربية وإنجليزية بأنماط متعددة"
 publish_to: 'none'
-version: 0.1.2+1
+version: 0.2.0+2
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
