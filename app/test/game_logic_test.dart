@@ -127,8 +127,8 @@ void main() {
       final result = evaluateNormalized(normalizeArabic('سلسلة'), normalizeArabic('سسسسل'));
       expect(result, [
         LetterStatus.correct,
-        LetterStatus.present,
         LetterStatus.absent,
+        LetterStatus.correct,
         LetterStatus.absent,
         LetterStatus.present,
       ]);
