@@ -62,8 +62,8 @@ jobs:
         run: |
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             VERSION="${GITHUB_REF_NAME#v}"
-            flutter build apk --release --build-name="$VERSION" --build-number="${GITHUB_RUN_NUMBER}" --dart-define=APP_VERSION="$VERSION"
-            flutter build apk --release --split-per-abi --build-name="$VERSION" --build-number="${GITHUB_RUN_NUMBER}" --dart-define=APP_VERSION="$VERSION"
+            flutter build apk --release --build-name="$VERSION" --dart-define=APP_VERSION="$VERSION"
+            flutter build apk --release --split-per-abi --build-name="$VERSION" --dart-define=APP_VERSION="$VERSION"
           else
             flutter build apk --release
             flutter build apk --release --split-per-abi

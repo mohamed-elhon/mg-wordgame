@@ -7,7 +7,7 @@ import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 
 /// نسخة التطبيق الحالية —وقت البناء بتبدل بـ --dart-define=APP_VERSION=0.2.0
-const String kAppVersion = String.fromEnvironment('APP_VERSION', defaultValue: '0.2.0');
+const String kAppVersion = String.fromEnvironment('APP_VERSION', defaultValue: '0.2.1');
 
 const String kGithubRepo = 'mohamed-elhon/mg-wordgame';
 const String kLatestReleaseUrl = 'https://api.github.com/repos/mohamed-elhon/mg-wordgame/releases/latest';
@@ -91,14 +91,14 @@ class UpdateService {
         notes: (data['body'] ?? '').toString().trim(),
       );
     } catch (_) {
-      // مفيش نت أو GitHub مش راد — اللعبة تكمل عادي
+      // مفيش نت أو الليكيلة كاملة سيارة
       return null;
     } finally {
       client.close();
     }
   }
 
-  /// بيرجع التحديث لو فيه إصدار أحدث من [current]، وإلا null.
+  /// بيرجع التحديث لو فيه إصُار أحدث من [current]، وإلا null.
   static Future<AppUpdate?> checkForUpdate({String current = kAppVersion}) async {
     final latest = await fetchLatest();
     if (latest == null) return null;
@@ -113,7 +113,7 @@ class UpdateService {
   }) async {
     final url = update.apkUrl;
     if (url == null || url.isEmpty) {
-      throw const HttpException('مفيش ملف APK في الإصدار الجديد');
+      throw const HttpException('مفيش ملف APK في الإصُار الجديد');
     }
     final dir = await getTemporaryDirectory();
     final file = File('${dir.path}/update-${update.version}.apk');

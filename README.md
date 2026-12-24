@@ -113,6 +113,12 @@ flutter build apk --release
 
 لإصدار: `git tag v1.0.1 && git push origin v1.0.1`
 
+## توقيع الإصدار
+
+- كل بناء release موقّع بمفتاح ثابت: `app/android/app/wordgame-release.jks` وبياناته في `app/android/key.properties` — عشان التحديث يتركب فوق النسخة القديمة من غير خطأ «الحزمة مش عارفة».
+- الـversionCode بييجي من رقم البناء اللي بعد `+` في `app/pubspec.yaml` (مثلاً `0.2.1+3` يعني versionCode 3)؛ زوّده مع كل إصدار جديد.
+- الريبو عام، فالمفتاح ده ظاهر لأي حد. ده مناسب للتوزيع المباشر والتجربة؛ لو هترفع على Google Play استخدم مفتاح رفع منفصل في Secrets.
+
 ## لسه جاي
 
 - AdMob (يتضاف لاحقاً بأرقام الحساب).

@@ -6,8 +6,6 @@ build/
 .flutter-plugins-dependencies
 .pub/
 local.properties
-key.properties
-*.jks
-*.keystore
-android/key.properties
+# ملاحظة: ملفات توقيع الإصدار (key.properties و *.jks) متعمّد إنها تكون في الريبو
+# عشان كل بناء يطلع بنفس�التوقيع والتحديث يتركب فوق القديم.
 .DS_Store
