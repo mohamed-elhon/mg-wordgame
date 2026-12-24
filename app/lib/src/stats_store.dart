@@ -36,6 +36,7 @@ class GameStore {
   static const String _soundKey = 'sound_on';
   static const String _statsKey = 'stats_v1';
   static const String _statsDayKey = 'stats_day';
+  static const String _updateSkipKey = 'update_skipped';
 
   String _guessesKey(String day) => 'guesses_$day';
   String _hintsKey(String day) => 'hints_$day';
@@ -78,6 +79,16 @@ class GameStore {
   Future<void> saveHints(String day, int count) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_hintsKey(day), count);
+  }
+
+  Future<String> loadSkippedUpdate() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_updateSkipKey) ?? '';
+  }
+
+  Future<void> saveSkippedUpdate(String value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_updateSkipKey, value);
   }
 
   Future<GameStats> loadStats() async {
