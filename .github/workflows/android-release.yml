@@ -1,9 +1,11 @@
-name: Android Release (Build + APK)
+name: Android Release
 
 on:
   push:
-    branches: [main]
-    tags: ['v*']
+    branches:
+      - main
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
