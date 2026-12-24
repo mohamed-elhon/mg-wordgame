@@ -38,10 +38,11 @@ jobs:
             flutter create --platforms=android --org com.mg --project-name wordgame .
           fi
 
-      - name: Generate launcher icons
+      - name: Generate launcher icons and sounds
         run: |
           python3 -m pip install --quiet pillow
           python3 tool/make_icons.py
+          python3 tool/make_sounds.py
 
       - name: Flutter pub get
         run: flutter pub get
