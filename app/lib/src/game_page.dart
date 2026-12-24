@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'about_page.dart';
+import 'ads.dart';
 import 'game_logic.dart';
 import 'sounds.dart';
 import 'stats_store.dart';
@@ -39,6 +40,7 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    InterstitialAdManager.instance.preload();
     _init();
   }
 
@@ -174,10 +176,14 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
       if (mounted) {
         setState(() => _stats = updated);
       }
-      Future<void>.delayed(const Duration(milliseconds: 950), () {
+      InterstitialAdManager.instance.onRoundFinished();
+      Future<void>.delayed(const Duration(milliseconds: 950), () async {
         if (mounted && !_resultShown) {
           _resultShown = true;
-          _showResultDialog();
+          await _showResultDialog();
+          if (mounted) {
+            await InterstitialAdManager.instance.showIfAllowed();
+          }
         }
       });
     }
@@ -364,13 +370,13 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
     );
   }
 
-  void _showResultDialog() {
+  Future<void> _showResultDialog() async {
     if (!mounted || !_finished || _answer.isEmpty) return;
     final palette = _palette;
     final emojiLines = _guesses
         .map((g) => evaluateGuess(_answer, g).map((s) => kStatusEmoji[s] ?? '⬜').join())
         .join('\n');
-    showDialog<void>(
+    await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(_won ? 'برافو! 🎉' : 'خيرها في غيرها', textAlign: TextAlign.center),
@@ -811,6 +817,7 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
                         _buildStatusLine(palette),
                         Expanded(child: Center(child: _buildBoard(palette))),
                         if (_finished) _buildFinishedBar(palette) else _buildKeyboard(palette),
+                        const GameBannerAd(),
                       ],
                     ),
             ),

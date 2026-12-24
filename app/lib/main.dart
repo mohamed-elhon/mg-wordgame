@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import 'src/ads.dart';
 import 'src/game_logic.dart';
 import 'src/start_page.dart';
 import 'src/stats_store.dart';
@@ -7,6 +10,7 @@ import 'src/theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  unawaited(initAds());
   final store = GameStore();
   final initialId = themeIdFromName(await store.loadThemeId());
   runApp(WordGameApp(store: store, initialThemeId: initialId));
