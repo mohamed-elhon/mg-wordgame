@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:wordgame/src/dictionary.dart';
+import 'package:wordgame/src/game_logic.dart';
 import 'package:wordgame/src/l10n.dart';
 
 void main() {
