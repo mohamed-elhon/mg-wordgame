@@ -1,0 +1,78 @@
+name: Android Release (Build + APK)
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.24.5'
+          cache: true
+
+      - name: Ensure Android wrapper files
+        run: |
+          if [ ! -f android/gradle/wrapper/gradle-wrapper.jar ]; then
+            flutter create --platforms=android --org com.mg --project-name wordgame .
+          fi
+
+      - name: Generate launcher icons
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 tool/make_icons.py
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Run tests
+        run: flutter test
+
+      - name: Build release APKs
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            flutter build apk --release --build-name="$VERSION" --build-number="${GITHUB_RUN_NUMBER}"
+            flutter build apk --release --split-per-abi --build-name="$VERSION" --build-number="${GITHUB_RUN_NUMBER}"
+          else
+            flutter build apk --release
+            flutter build apk --release --split-per-abi
+          fi
+          ls -lh build/app/outputs/flutter-apk/*.apk
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wordgame-release-apk
+          path: app/build/app/outputs/flutter-apk/*.apk
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: app/build/app/outputs/flutter-apk/*.apk
+          generate_release_notes: true
