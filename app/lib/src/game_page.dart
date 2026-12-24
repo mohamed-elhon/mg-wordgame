@@ -23,7 +23,6 @@ class GamePage extends StatefulWidget {
 
 class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
   final SoundManager _sounds = SoundManager();
-  WordsData? _words;
   String _answer = '';
   List<String> _guesses = [];
   String _current = '';
@@ -35,6 +34,7 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
   GameStats _stats = GameStats.empty();
   int _puzzleNumber = 1;
   String _dayKey = '';
+  int _hintsUsed = 0;
 
   @override
   void initState() {
@@ -72,7 +72,6 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
     final newAnswer = wordForDate(remote, DateTime.now());
     if (!mounted) return;
     setState(() {
-      _words = remote;
       if (!hasGuesses && !_finished && newAnswer != null && newAnswer.isNotEmpty) {
         _answer = newAnswer;
       }
@@ -85,6 +84,7 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
     final words = await WordsRepository.loadInitial();
     final answer = wordForDate(words, now) ?? '';
     final guesses = await widget.store.loadGuesses(dayKey);
+    final hints = await widget.store.loadHints(dayKey);
     final normalizedAnswer = normalizeArabic(answer);
     final won = guesses.isNotEmpty && normalizeArabic(guesses.last) == normalizedAnswer;
     final finished = won || guesses.length >= kMaxAttempts;
@@ -92,10 +92,10 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
     setState(() {
       _dayKey = dayKey;
       _puzzleNumber = puzzleNumberFor(now);
-      _words = words;
       _answer = answer;
       _guesses = guesses;
       _current = '';
+      _hintsUsed = hints.clamp(0, kMaxHints).toInt();
       _finished = finished;
       _won = won;
       _resultShown = finished;
@@ -104,6 +104,8 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
   }
 
   AppPalette get _palette => paletteFor(widget.themeId.value);
+
+  int get _lockedCount => lockedCountFor(_hintsUsed);
 
   void _toast(String message) {
     final messenger = ScaffoldMessenger.of(context);
@@ -118,9 +120,35 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
 
   void _onKey(String letter) {
     if (_finished || _loading) return;
-    if (_current.length >= kWordLength) return;
+    if (_current.length >= kWordLength - _lockedCount) return;
     _sounds.tap();
     setState(() => _current = _current + letter);
+  }
+
+  void _useHint() {
+    if (_finished || _loading || _answer.isEmpty) return;
+    if (_lockedCount >= kWordLength || _hintsUsed >= kMaxHints) {
+      _toast('الكلمة مثبتة كلها، اضغط إدخال');
+      return;
+    }
+    final nextHints = (_hintsUsed + 1).clamp(0, kMaxHints).toInt();
+    final nextLocked = lockedCountFor(nextHints);
+    var typed = _current;
+    if (typed.isNotEmpty) {
+      // الحرف اللي كان في أول خانة اتثبت خلاص، فباقي الكتابة بتزحلق مكانها
+      typed = typed.substring(1);
+    }
+    final maxTyped = kWordLength - nextLocked;
+    if (typed.length > maxTyped) {
+      typed = typed.substring(0, maxTyped);
+    }
+    _sounds.tap();
+    setState(() {
+      _hintsUsed = nextHints;
+      _current = typed;
+    });
+    widget.store.saveHints(_dayKey, nextHints);
+    _toast('اتثبّت الحرف رقم $nextLocked 💡');
   }
 
   void _onBackspace() {
@@ -131,16 +159,15 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
 
   Future<void> _onEnter() async {
     if (_finished || _loading) return;
-    final guess = _current;
-    if (guess.length < kWordLength) {
-      _toast('الكلمة لازم 5 حروف');
+    final needed = kWordLength - _lockedCount;
+    if (_current.length < needed) {
+      _toast('كمّل الحروف الفاضية');
       return;
     }
+    final guess = composeGuess(answer: _answer, typed: _current, lockedCount: _lockedCount);
     final normGuess = normalizeArabic(guess);
-    final normAnswer = normalizeArabic(_answer);
-    final accepted = _words?.accepted ?? const <String>{};
-    if (normGuess != normAnswer && !accepted.contains(normGuess)) {
-      _toast('الكلمة دي مش في القاموس');
+    if (normGuess.length < kWordLength) {
+      _toast('الكلمة لازم 5 حروف');
       return;
     }
 
@@ -548,11 +575,13 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('خمّن كلمة اليوم في $kMaxAttempts محاولات. كل كلمة 5 حروف.'),
+              const Text('خمّن كلمة اليوم في $kMaxAttempts محاولات. كل كلمة 5 حروف، وأول $kFixedPrefix حروف مثبتة من البداية.'),
               const SizedBox(height: 10),
               _HelpRow(color: palette.correct, text: 'الحرف في مكانه الصح'),
               _HelpRow(color: palette.present, text: 'الحرف موجود في الكلمة بس في مكان تاني'),
               _HelpRow(color: palette.absent, text: 'الحرف مش موجود في الكلمة'),
+              const SizedBox(height: 10),
+              const Text('زر «تلميح 💡» بيثبّت الحرف اللي بعده صح — تلميحين في الجولة خلاص والباقي انت تخمنه.'),
               const SizedBox(height: 10),
               const Text('كلمة جديدة كل يوم — تقدر تشارك نتيجتك مع صحابك من غير ما تفضح الكلمة.'),
             ],
@@ -658,14 +687,17 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
         for (var r = 0; r < kMaxAttempts; r++) {
           String letters = '';
           List<LetterStatus>? statuses;
+          var locked = 0;
           if (r < _guesses.length) {
             letters = _guesses[r];
             statuses = evaluateGuess(_answer, letters);
           } else if (r == _guesses.length && !_finished) {
-            letters = _current;
+            locked = _lockedCount;
+            letters = fixedPrefixOf(_answer, locked) + _current;
           }
           final String rowLetters = letters;
           final List<LetterStatus>? rowStatuses = statuses;
+          final int rowLocked = locked;
           rows.add(
             Padding(
               padding: const EdgeInsets.symmetric(vertical: gap / 2),
@@ -682,6 +714,7 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
                       key: ValueKey<String>('tile_${r}_$i'),
                       letter: letter,
                       status: status,
+                      locked: rowLocked > 0 && i < rowLocked,
                       size: size,
                       palette: palette,
                     ),
@@ -744,7 +777,20 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
                   ),
                 ),
                 Expanded(
-                  flex: 6,
+                  flex: 3,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 1.5),
+                    child: _KeyButton(
+                      palette: palette,
+                      label: 'تلميح 💡',
+                      wide: true,
+                      muted: _lockedCount >= kWordLength,
+                      onTap: _useHint,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  flex: 5,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 1.5),
                     child: _KeyButton(
@@ -831,12 +877,14 @@ class _GamePageState extends State<GamePage> with WidgetsBindingObserver {
 class _LetterTile extends StatelessWidget {
   final String letter;
   final LetterStatus status;
+  final bool locked;
   final double size;
   final AppPalette palette;
   const _LetterTile({
     super.key,
     required this.letter,
     required this.status,
+    this.locked = false,
     required this.size,
     required this.palette,
   });
@@ -867,6 +915,11 @@ class _LetterTile extends StatelessWidget {
         bg = palette.tileEmpty;
         border = hasLetter ? palette.tileBorderFilled : palette.tileBorderEmpty;
         fg = palette.tileText;
+        if (locked) {
+          bg = palette.correct.withOpacity(0.25);
+          border = palette.correct;
+          fg = palette.dark ? Colors.white : palette.title;
+        }
         break;
     }
     final box = Container(
@@ -962,14 +1015,14 @@ class _KeyButton extends StatelessWidget {
         borderRadius: BorderRadius.circular(10),
         onTap: onTap,
         child: SizedBox(
-          height: 46,
+          height: 54,
           child: Center(
             child: icon != null
-                ? Icon(icon, size: 22, color: fg)
+                ? Icon(icon, size: 24, color: fg)
                 : Text(
                     label ?? '',
                     style: TextStyle(
-                      fontSize: wide ? 16 : 18,
+                      fontSize: wide ? 17 : 21,
                       fontWeight: FontWeight.w900,
                       color: fg,
                       height: 1.1,
