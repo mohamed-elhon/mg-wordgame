@@ -38,6 +38,9 @@ jobs:
         run: |
           if [ ! -f android/gradle/wrapper/gradle-wrapper.jar ]; then
             flutter create --platforms=android --org com.mg --project-name wordgame .
+            # flutter create drops a template widget_test.dart that references MyApp,
+            # which breaks flutter analyze on this project.
+            rm -f test/widget_test.dart
           fi
 
       - name: Generate launcher icons and sounds
