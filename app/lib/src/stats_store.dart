@@ -64,7 +64,7 @@ class GameStore {
 
   Future<String> loadThemeId() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_themeKey) ?? 'violet';
+    return prefs.getString(_themeKey) ?? 'lavender';
   }
 
   Future<void> saveThemeId(String id) async {
