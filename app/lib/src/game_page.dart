@@ -7,18 +7,22 @@ import 'package:share_plus/share_plus.dart';
 
 import 'about_page.dart';
 import 'ads.dart';
+import 'design_tokens.dart';
 import 'dictionary.dart';
+import 'exit_confirm.dart';
 import 'game_logic.dart';
 import 'l10n.dart';
 import 'leaderboard_service.dart';
 import 'modes.dart';
 import 'panels.dart';
 import 'progress.dart';
+import 'result_screen.dart';
 import 'sounds.dart';
 import 'social.dart';
-import 'tiles.dart';
 import 'stats_store.dart';
 import 'theme.dart';
+import 'tiles.dart';
+import 'translations.dart';
 
 class GamePage extends StatefulWidget {
   final GameStore store;
@@ -41,6 +45,7 @@ class GamePage extends StatefulWidget {
 class _GamePageState extends State<GamePage> {
   final SoundManager _sounds = SoundManager();
   final math.Random _rng = math.Random();
+  final GlobalKey<ExitGuardState> _exitGuardKey = GlobalKey<ExitGuardState>();
 
   LanguageDictionary? _dict;
   String _answer = '';
@@ -49,14 +54,15 @@ class _GamePageState extends State<GamePage> {
   bool _loading = true;
   bool _finished = false;
   bool _won = false;
-  bool _soundOn = true;
   bool _hapticsOn = true;
-  bool _resultShown = false;
   int _hintsUsed = 0;
   int _level = 1;
   int _score = 0;
   int _best = 0;
   int _secondsLeft = kSpeedLimitSeconds;
+  int _xpGained = 0;
+  int? _elapsedSeconds;
+  DateTime _roundStartedAt = DateTime.now();
   Timer? _timer;
   PlayerProgress _progress = PlayerProgress.empty();
   List<String> _newAchievements = <String>[];
@@ -98,12 +104,13 @@ class _GamePageState extends State<GamePage> {
         _loading = true;
         _finished = false;
         _won = false;
-        _resultShown = false;
         _guesses = [];
         _current = '';
         _hintsUsed = 0;
         _level = 1;
         _score = 0;
+        _xpGained = 0;
+        _elapsedSeconds = null;
         _newAchievements = <String>[];
         _answer = '';
         _secondsLeft = kSpeedLimitSeconds;
@@ -111,7 +118,6 @@ class _GamePageState extends State<GamePage> {
     }
     final soundOn = await widget.store.loadSoundOn();
     final hapticsOn = await widget.store.loadHapticsOn();
-    _soundOn = soundOn;
     _hapticsOn = hapticsOn;
     _sounds.enabled = soundOn;
     final bundle = await DictionaryRepository.loadBundled();
@@ -189,8 +195,10 @@ class _GamePageState extends State<GamePage> {
       _hintsUsed = hints.clamp(0, rules.maxHints).toInt();
       _won = won;
       _finished = finished;
-      _resultShown = finished;
       _loading = false;
+      _roundStartedAt = DateTime.now();
+      _xpGained = 0;
+      _elapsedSeconds = null;
     });
   }
 
@@ -242,11 +250,16 @@ class _GamePageState extends State<GamePage> {
         attempts: attempts,
       );
     }
+    final elapsed = widget.mode == GameMode.speed
+        ? (kSpeedLimitSeconds - _secondsLeft)
+        : DateTime.now().difference(_roundStartedAt).inSeconds;
     if (!mounted) return;
     setState(() {
       _progress = record.progress;
       _best = record.best;
       _newAchievements = record.update.newAchievements;
+      _xpGained = record.update.xpGained;
+      _elapsedSeconds = elapsed < 0 ? 0 : elapsed;
     });
     if (submitsToLeaderboard(widget.mode)) {
       final boardScore = leaderboardScoreFor(
@@ -268,11 +281,6 @@ class _GamePageState extends State<GamePage> {
       }
     }
     InterstitialAdManager.instance.onRoundFinished();
-    _resultShown = true;
-    await _showResultDialog();
-    if (mounted) {
-      await InterstitialAdManager.instance.showIfAllowed();
-    }
   }
 
   void _toast(String message) {
@@ -435,7 +443,8 @@ class _GamePageState extends State<GamePage> {
       _hintsUsed = 0;
       _won = false;
       _finished = false;
-      _resultShown = false;
+      _xpGained = 0;
+      _elapsedSeconds = null;
     });
     await _startRound(resetScore: false);
   }
@@ -461,13 +470,24 @@ class _GamePageState extends State<GamePage> {
       _hintsUsed = 0;
       _won = false;
       _finished = false;
-      _resultShown = false;
+      _xpGained = 0;
+      _elapsedSeconds = null;
       _newAchievements = <String>[];
       _answer = '';
     });
     await _startRound(resetScore: true);
     if (widget.mode == GameMode.speed) {
       _startTimer();
+    }
+  }
+
+  Future<void> _handleNext() async {
+    await InterstitialAdManager.instance.showIfAllowed();
+    if (!mounted) return;
+    if (widget.mode == GameMode.daily) {
+      Navigator.of(context).maybePop();
+    } else {
+      await _newSession();
     }
   }
 
@@ -540,166 +560,6 @@ class _GamePageState extends State<GamePage> {
     }
   }
 
-  Future<void> _showResultDialog() async {
-    if (!mounted || !_finished) return;
-    final palette = _palette;
-    final s = _s;
-    final lang = _lang;
-    final single = isSingleWord(widget.mode);
-    final title = _won
-        ? s.resultWin
-        : (widget.mode == GameMode.speed
-            ? s.timeUp
-            : (single ? s.resultLose : s.sessionSummary));
-    String? emojiLines;
-    if (single && _guesses.isNotEmpty) {
-      emojiLines = _guesses
-          .map((g) => evaluateWord(lang, _answer, g).map((st) => kStatusEmoji[st] ?? '⬜').join())
-          .join('\n');
-    }
-    final newAch = List<String>.from(_newAchievements);
-    final firstAch = newAch.isNotEmpty ? newAch.first : null;
-    final displayName = _playerName.trim().isEmpty ? (s.isAr ? 'لاعب' : 'Player') : _playerName.trim();
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title, textAlign: TextAlign.center),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (single) ...[
-                Text(s.wordWas),
-                const SizedBox(height: 4),
-                Text(
-                  _answer,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 30,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 4,
-                    color: palette.correct,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  _won ? s.solvedIn(_guesses.length, _rules.attempts) : s.attemptsOver(_rules.attempts),
-                  textAlign: TextAlign.center,
-                ),
-              ] else ...[
-                Text(
-                  s.scoreLine(_score),
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: palette.correct),
-                ),
-                if (hasHighScore(widget.mode) && _best > 0) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    '${widget.mode == GameMode.endless ? s.bestWords : (widget.mode == GameMode.speed ? s.bestSpeed : s.bestZen)}: $_best',
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-                if (widget.mode == GameMode.zen && _answer.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Text('${s.wordWas}: $_answer', textAlign: TextAlign.center),
-                ],
-              ],
-              if (emojiLines != null) ...[
-                const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  decoration: BoxDecoration(color: palette.panel, borderRadius: BorderRadius.circular(12)),
-                  child: Text(
-                    emojiLines,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 20, height: 0.95),
-                  ),
-                ),
-              ],
-              if (widget.mode == GameMode.daily) ...[
-                const SizedBox(height: 8),
-                Text(
-                  s.dailyDone,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 12, color: palette.subtitle),
-                ),
-              ],
-              if (newAch.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Text(
-                  s.unlockedAchievement,
-                  style: TextStyle(fontWeight: FontWeight.w900, color: palette.present),
-                ),
-                for (final id in newAch)
-                  Text('🏆 ${achievementTitle(id, lang)}', textAlign: TextAlign.center),
-              ],
-              const SizedBox(height: 8),
-              Text(
-                'LV ${_progress.level} · ${titleForLevel(_progress.level, lang)} · ${_progress.xp} XP',
-                style: TextStyle(fontSize: 12, color: palette.subtitle),
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton.icon(
-                  onPressed: _shareResult,
-                  icon: const Icon(Icons.share_rounded),
-                  label: Text(s.shareResult),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: palette.accent,
-                    foregroundColor: palette.accentText,
-                    minimumSize: const Size(0, 46),
-                    textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                ),
-              ),
-              if (firstAch != null) ...[
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: () {
-                      showAchievementCardDialog(
-                        context,
-                        palette: palette,
-                        s: s,
-                        achievementId: firstAch,
-                        playerName: displayName,
-                        level: _progress.level,
-                      );
-                    },
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: palette.icon,
-                      side: BorderSide(color: palette.cardBorder),
-                      minimumSize: const Size(0, 44),
-                    ),
-                    icon: const Icon(Icons.emoji_events_rounded),
-                    label: Text(s.shareCard),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-        actions: [
-          if (widget.mode != GameMode.daily)
-            TextButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _newSession();
-              },
-              child: Text(s.newRound, style: const TextStyle(fontWeight: FontWeight.w900)),
-            ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(s.done, style: const TextStyle(fontWeight: FontWeight.w900)),
-          ),
-        ],
-      ),
-    );
-  }
-
   Future<void> _openStats() async {
     final stats = await widget.store.loadStats();
     if (!mounted) return;
@@ -735,6 +595,15 @@ class _GamePageState extends State<GamePage> {
     );
   }
 
+  void _handleBack() {
+    final guard = _exitGuardKey.currentState;
+    if (guard != null) {
+      unawaited(guard.requestExit());
+    } else {
+      Navigator.of(context).maybePop();
+    }
+  }
+
   Widget _buildHeader(AppPalette palette, AppStrings s) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
@@ -742,7 +611,7 @@ class _GamePageState extends State<GamePage> {
         children: [
           IconButton(
             tooltip: s.back,
-            onPressed: () => Navigator.of(context).maybePop(),
+            onPressed: _handleBack,
             icon: Icon(Icons.arrow_back_rounded, color: palette.icon),
           ),
           Expanded(
@@ -750,7 +619,8 @@ class _GamePageState extends State<GamePage> {
               modeName(widget.mode, s),
               textAlign: TextAlign.center,
               style: TextStyle(
-                fontSize: 22,
+                fontFamily: 'Cairo',
+                fontSize: 21,
                 fontWeight: FontWeight.w900,
                 color: palette.title,
               ),
@@ -775,11 +645,9 @@ class _GamePageState extends State<GamePage> {
       line = '${s.levelLine(_level)} · ${s.wordsLine(_score)}';
     } else if (widget.mode == GameMode.zen) {
       line = s.wordsLine(_score);
-    } else if (_finished) {
-      line = _won ? s.solvedIn(_guesses.length, rules.attempts) : s.attemptsOver(rules.attempts);
     } else {
       final attemptNo = (_guesses.length + 1).clamp(1, rules.attempts).toInt();
-      line = s.attemptOf(attemptNo, rules.attempts);
+      line = s.attemptBanner(modeName(widget.mode, s), attemptNo, rules.attempts);
     }
     final used = _guesses.length;
     return Padding(
@@ -800,10 +668,13 @@ class _GamePageState extends State<GamePage> {
                     ? (_finished && _won && i == used - 1 ? palette.correct : palette.present)
                     : palette.barEmpty;
                 return Container(
-                  width: 16,
+                  width: 18,
                   height: 6,
                   margin: const EdgeInsets.symmetric(horizontal: 3),
-                  decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(3)),
+                  decoration: BoxDecoration(
+                    color: color,
+                    borderRadius: BorderRadius.circular(AppRadii.pill),
+                  ),
                 );
               }),
             ),
@@ -813,7 +684,7 @@ class _GamePageState extends State<GamePage> {
     );
   }
 
-  Widget _buildBoard(AppPalette palette, AppStrings s) {
+  Widget _buildBoard(AppPalette palette) {
     final rules = _rules;
     final maxRows = rules.attempts > 6 ? 6 : rules.attempts;
     final totalRows = _guesses.length + (_finished ? 0 : 1);
@@ -845,10 +716,10 @@ class _GamePageState extends State<GamePage> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        const gap = 6.0;
-        final byWidth = (constraints.maxWidth - gap * 10 - 16) / kWordLength;
-        final byHeight = (constraints.maxHeight - gap * 12 - 12) / maxRows;
-        final size = math.min(byWidth, byHeight).clamp(30.0, 64.0).toDouble();
+        const gap = 8.0;
+        final byWidth = (constraints.maxWidth - gap * 6) / kWordLength;
+        final byHeight = (constraints.maxHeight - gap * maxRows) / maxRows;
+        final size = math.min(byWidth, byHeight).clamp(30.0, 58.0).toDouble();
         final rows = <Widget>[];
         for (var r = 0; r < maxRows; r++) {
           final letters = rowLetters[r];
@@ -856,7 +727,7 @@ class _GamePageState extends State<GamePage> {
           final locked = rowLocked[r];
           rows.add(
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: gap / 2),
+              padding: EdgeInsets.symmetric(vertical: gap / 2),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: List.generate(kWordLength, (i) {
@@ -865,7 +736,7 @@ class _GamePageState extends State<GamePage> {
                       ? statuses[i]
                       : LetterStatus.unknown;
                   return Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: gap / 2),
+                    padding: EdgeInsets.symmetric(horizontal: gap / 2),
                     child: LetterTile(
                       key: ValueKey<String>('tile_${r}_$i'),
                       letter: letter,
@@ -889,24 +760,21 @@ class _GamePageState extends State<GamePage> {
     final keyStatus = _keyStatus();
     final rows = keyboardRowsFor(_lang);
     final showHint = _rules.maxHints > 0;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(4, 8, 4, 10),
-      decoration: BoxDecoration(
-        color: palette.panel,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-      ),
+    final remainingHints = (_rules.maxHints - _hintsUsed).clamp(0, 99).toInt();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 4, 4, 6),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           for (final row in rows)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2.5, horizontal: 2),
+              padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 2),
               child: Row(
                 children: [
                   for (final letter in row)
                     Expanded(
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 1.5),
+                        padding: const EdgeInsets.symmetric(horizontal: 2.5),
                         child: KeyButton(
                           palette: palette,
                           label: letter,
@@ -919,17 +787,18 @@ class _GamePageState extends State<GamePage> {
               ),
             ),
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 2.5, horizontal: 2),
+            padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 2),
             child: Row(
               children: [
                 Expanded(
                   flex: 2,
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 1.5),
+                    padding: const EdgeInsets.symmetric(horizontal: 2.5),
                     child: KeyButton(
                       palette: palette,
                       icon: Icons.backspace_outlined,
-                      muted: true,
+                      backgroundColor: palette.keyMutedBg,
+                      foregroundColor: palette.keyMutedText,
                       onTap: _onBackspace,
                     ),
                   ),
@@ -938,12 +807,15 @@ class _GamePageState extends State<GamePage> {
                   Expanded(
                     flex: 3,
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 1.5),
+                      padding: const EdgeInsets.symmetric(horizontal: 2.5),
                       child: KeyButton(
                         palette: palette,
-                        label: s.hintButton,
+                        label: s.hintWithCount(remainingHints),
                         wide: true,
-                        muted: _lockedCount >= kWordLength || _hintsUsed >= _rules.maxHints,
+                        backgroundColor:
+                            remainingHints > 0 ? AppColors.amber : palette.keyMutedBg,
+                        foregroundColor:
+                            remainingHints > 0 ? Colors.white : palette.keyMutedText,
                         onTap: _useHint,
                       ),
                     ),
@@ -951,11 +823,13 @@ class _GamePageState extends State<GamePage> {
                 Expanded(
                   flex: 5,
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 1.5),
+                    padding: const EdgeInsets.symmetric(horizontal: 2.5),
                     child: KeyButton(
                       palette: palette,
                       label: s.enterButton,
                       wide: true,
+                      backgroundColor: palette.correct,
+                      foregroundColor: palette.correctText,
                       onTap: _onEnter,
                     ),
                   ),
@@ -968,56 +842,39 @@ class _GamePageState extends State<GamePage> {
     );
   }
 
-  Widget _buildFinishedBar(AppPalette palette, AppStrings s) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-      child: Row(
-        children: [
-          if (widget.mode != GameMode.daily) ...[
-            Expanded(
-              child: ElevatedButton.icon(
-                onPressed: _newSession,
-                icon: const Icon(Icons.refresh_rounded),
-                label: Text(s.newRound),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: palette.accent,
-                  foregroundColor: palette.accentText,
-                  minimumSize: const Size(0, 52),
-                  textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-          ],
-          if (widget.mode == GameMode.daily)
-            Expanded(
-              child: ElevatedButton.icon(
-                onPressed: _shareResult,
-                icon: const Icon(Icons.share_rounded),
-                label: Text(s.shareResult),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: palette.accent,
-                  foregroundColor: palette.accentText,
-                  minimumSize: const Size(0, 52),
-                  textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                ),
-              ),
-            ),
-          if (widget.mode != GameMode.daily)
-            IconButton(
-              tooltip: s.shareResult,
-              onPressed: _shareResult,
-              icon: Icon(Icons.share_rounded, color: palette.icon),
-            ),
-          IconButton(
-            tooltip: s.stats,
-            onPressed: _openStats,
-            icon: Icon(Icons.bar_chart_rounded, color: palette.icon),
-          ),
-        ],
-      ),
+  Widget _buildResult(AppPalette palette, AppStrings s) {
+    final single = isSingleWord(widget.mode);
+    final statuses = single
+        ? _guesses.map((g) => evaluateWord(_lang, _answer, g)).toList()
+        : const <List<LetterStatus>>[];
+    String bestLabel = '';
+    if (widget.mode == GameMode.endless) {
+      bestLabel = s.bestWords;
+    } else if (widget.mode == GameMode.speed) {
+      bestLabel = s.bestSpeed;
+    } else if (widget.mode == GameMode.zen) {
+      bestLabel = s.bestZen;
+    }
+    return ResultScreen(
+      won: _won,
+      isSingleWord: single,
+      modeTitle: modeName(widget.mode, s),
+      answer: _answer,
+      translation: translationFor(_lang, _answer),
+      guesses: List<String>.from(_guesses),
+      guessStatuses: statuses,
+      attemptsUsed: _guesses.length,
+      maxAttempts: _rules.attempts,
+      elapsedSeconds: _elapsedSeconds,
+      xpGained: _xpGained,
+      score: _score,
+      best: _best,
+      bestLabel: bestLabel,
+      newAchievements: _newAchievements.map((id) => achievementTitle(id, _lang)).toList(),
+      palette: palette,
+      s: s,
+      onNext: _handleNext,
+      onShare: _shareResult,
     );
   }
 
@@ -1031,32 +888,47 @@ class _GamePageState extends State<GamePage> {
           valueListenable: widget.lang,
           builder: (context, lang, _) {
             final s = AppStrings(lang);
-            return Container(
-              decoration: BoxDecoration(gradient: palette.gradient),
-              child: Scaffold(
-                backgroundColor: Colors.transparent,
-                body: SafeArea(
-                  child: _loading
-                      ? Center(child: CircularProgressIndicator(color: palette.accent))
-                      : Column(
-                          children: [
-                            _buildHeader(palette, s),
-                            _buildStatusLine(palette, s),
-                            Expanded(child: Center(child: _buildBoard(palette, s))),
-                            if (widget.mode == GameMode.zen && !_finished)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 4),
-                                child: TextButton.icon(
-                                  onPressed: _revealZen,
-                                  style: TextButton.styleFrom(foregroundColor: palette.title),
-                                  icon: const Icon(Icons.visibility_rounded),
-                                  label: Text(s.revealAnswer),
-                                ),
+            return ExitGuard(
+              key: _exitGuardKey,
+              enabled: !_loading && !_finished,
+              strings: s,
+              child: Container(
+                decoration: BoxDecoration(gradient: palette.gradient),
+                child: Scaffold(
+                  backgroundColor: Colors.transparent,
+                  body: SafeArea(
+                    child: _loading
+                        ? Center(child: CircularProgressIndicator(color: palette.accent))
+                        : Column(
+                            children: [
+                              Expanded(
+                                child: _finished
+                                    ? _buildResult(palette, s)
+                                    : Column(
+                                        children: [
+                                          _buildHeader(palette, s),
+                                          _buildStatusLine(palette, s),
+                                          Expanded(child: Center(child: _buildBoard(palette))),
+                                          if (widget.mode == GameMode.zen)
+                                            Padding(
+                                              padding: const EdgeInsets.only(bottom: 2),
+                                              child: TextButton.icon(
+                                                onPressed: _revealZen,
+                                                style: TextButton.styleFrom(
+                                                  foregroundColor: palette.title,
+                                                ),
+                                                icon: const Icon(Icons.visibility_rounded),
+                                                label: Text(s.revealAnswer),
+                                              ),
+                                            ),
+                                          _buildKeyboard(palette, s),
+                                        ],
+                                      ),
                               ),
-                            if (_finished) _buildFinishedBar(palette, s) else _buildKeyboard(palette, s),
-                            const GameBannerAd(),
-                          ],
-                        ),
+                              const GameBannerAd(),
+                            ],
+                          ),
+                  ),
                 ),
               ),
             );
