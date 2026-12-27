@@ -12,11 +12,11 @@ const int kMaxHints = 3;
 
 enum LetterStatus { correct, present, absent, unknown }
 
-/// صفوف الكيبورد العربي على الشاشة (كل حرف بعد التطبيع بتاع normalizeArabic).
+/// صفوف الكيبورد العربي على الشاشة (بعد التطبيع بتاع normalizeArabic).
 const List<List<String>> kKeyboardRows = [
   ['ض', 'ص', 'ث', 'ق', 'ف', 'غ', 'ع', 'ه', 'خ', 'ح', 'ج', 'د'],
   ['ش', 'س', 'ي', 'ب', 'ل', 'ا', 'ت', 'ن', 'م', 'ك', 'ط'],
-  ['ظ', 'ز', 'و', 'ة', 'ر', 'ذ', 'ء', 'ى', 'أ', 'إ'],
+  ['ئ', 'ء', 'ؤ', 'ر', 'ز', 'ذ', 'ة', 'و', 'ى', 'ظ'],
 ];
 
 /// صفوف كيبورد الحروف اللاتينية.
@@ -29,8 +29,7 @@ const List<List<String>> kEnglishKeyboardRows = [
 List<List<String>> keyboardRowsFor(AppLanguage lang) =>
     lang == AppLanguage.ar ? kKeyboardRows : kEnglishKeyboardRows;
 
-/// توحيد شكل الحروف العربية علشان المقارنة (همزات، تاء مربوطة، ألف مقصورة، تشكيل).
-/// لا يدمج حروفًا مختلفة عشوائيًا: بس صور الهمزة القياسية والتاء المربوطة والألف المقصورة.
+/// توحيد شكل الحروف العربية للمقارنة (همزات، تاء مربوطة، ألف مقصورة، تشكيل).
 String normalizeArabic(String input) {
   final out = StringBuffer();
   for (final rune in input.runes) {
@@ -139,7 +138,7 @@ String composeWordGuess({
   return '$prefix$trimmed';
 }
 
-/// نتيجة تخمين على كلمتين مطبّعتين بالفعل: أخضر أصح مكان، أصفر موجود في مكان تاني، رمادي مش موجود.
+/// نتيجة تخمين على كلمتين مطبّعتين: أخضر صح مكان، أصفر موجود في مكان تاني، رمادي مش موجود.
 /// بتتعامل صح مع تكرار الحروف: كل نسخة من الحرف في الإجابة بتتحسب مرة واحدة بس.
 List<LetterStatus> evaluateNormalized(String answer, String guess, {int lockedCount = 0}) {
   final a = answer.split('');

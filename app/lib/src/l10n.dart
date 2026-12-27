@@ -48,6 +48,24 @@ class AppStrings {
   String get playerNameHint => pick('اكتب اسمك على لوحة الترتيب', 'Your leaderboard name');
   String get save => pick('حفظ', 'Save');
   String get cancel => pick('إلغاء', 'Cancel');
+  String get languageToggle => pick('ع / EN', 'EN / ع');
+
+  // التنقل الرئيسي
+  String get navHome => pick('الرئيسية', 'Home');
+  String get navStats => pick('الإحصائيات', 'Stats');
+  String get navCalendar => pick('التقويم', 'Calendar');
+  String get navProfile => pick('الملف الشخصي', 'Profile');
+
+  // الرئيسية
+  String get dailyChallenge => pick('تحدي اليوم', 'Daily Challenge');
+  String get dailyChallengeCardTitle =>
+      pick('تحدي اليوم • Daily Challenge', 'Daily Challenge');
+  String get nextWordIn => pick('الكلمة القادمة خلال', 'Next word in');
+  String get playNow => pick('العب الآن', 'Play Now');
+  String get gameModesTitle => pick('أنماط اللعب • Game Modes', 'Game Modes');
+  String get dailyDoneShort => pick('خلصت تحدي اليوم ✓', 'Today\'s challenge done ✓');
+  String get streakStart => pick('ابدأ سلسلتك 🔥', 'Start your streak 🔥');
+  String levelTitleLine(int level, String title) => 'LV $level • $title';
 
   // الأنماط
   String get modeDaily => pick('تحدي اليوم', 'Daily');
@@ -58,10 +76,10 @@ class AppStrings {
   String get modeZen => pick('هادئ', 'Zen');
 
   String get descDaily => pick('كلمة واحدة لكل يوم (UTC)', 'One word per day (UTC)');
-  String get descClassic => pick('5 حروف · 6 محاولات · أول 3 مثبتة', '5 letters · 6 attempts · 3 locked');
-  String get descEndless => pick('سلسلة بلا حدود والصعوبة تزيد', 'Unlimited streak, rising difficulty');
-  String get descSpeed => pick('60 ثانية · أكبر عدد كلمات', '60 seconds · most words');
-  String get descExpert => pick('بدون حروف مثبتة · 4 محاولات', 'No locked letters · 4 attempts');
+  String get descClassic => pick('5 حروف • 6 محاولات', '5 letters • 6 attempts');
+  String get descEndless => pick('صعوبة متصاعدة', 'Rising difficulty');
+  String get descSpeed => pick('60 ثانية • أكبر عدد كلمات', '60 seconds • most words');
+  String get descExpert => pick('بدون حروف مثبتة • 4 محاولات', 'No locked letters • 4 attempts');
   String get descZen => pick('بدون خسارة أو مؤقت', 'No losing, no timer');
 
   // النتائج والرقم القياسي
@@ -78,6 +96,8 @@ class AppStrings {
 
   // اللعب
   String attemptOf(int n, int max) => pick('محاولة $n من $max', 'Guess $n of $max');
+  String attemptBanner(String mode, int n, int max) =>
+      pick('$mode • محاولة $n من $max', '$mode • Attempt $n of $max');
   String levelLine(int level) => pick('المستوى $level', 'Level $level');
   String wordsLine(int n) => pick('كلمات: $n', 'Words: $n');
   String secondsLine(int s) => pick('⏱ $s ث', '⏱ ${s}s');
@@ -87,6 +107,7 @@ class AppStrings {
   String get hintLimit => pick('مفيش تلميحات أكتر في النمط ده', 'No more hints in this mode');
   String hintLocked(int n) => pick('اتثبّت الحرف رقم $n 💡', 'Letter $n revealed 💡');
   String get hintButton => pick('تلميح 💡', 'Hint 💡');
+  String hintWithCount(int n) => pick('تلميح 💡 ($n)', 'Hint 💡 ($n)');
   String get enterButton => pick('إدخال', 'Enter');
   String get correctNext => pick('صح! ✅', 'Correct! ✅');
   String get skippedWord => pick('عدّينا الكلمة', 'Skipping the word');
@@ -106,8 +127,23 @@ class AppStrings {
   String get unlockedAchievement => pick('إنجاز جديد!', 'Achievement unlocked!');
   String get noAchievementYet => pick('لسه مفيش إنجازات — العب أول جولة', 'No achievements yet — play a round');
 
+  // شاشة النتيجة الجديدة
+  String get congrats => pick('تهانينا! 🎉', 'Congratulations! 🎉');
+  String get resultLoseTitle => pick('حظ أوفر! 💪', 'Better luck next time! 💪');
+  String get correctWordLabel => pick('الكلمة الصحيحة', 'Correct word');
+  String get statAttempt => pick('المحاولة', 'Attempt');
+  String get statTime => pick('الوقت', 'Time');
+  String get statXp => 'XP';
+  String get nextButton => pick('التالي ➡️', 'Next ➡️');
+  String get shareResultButton => pick('مشاركة النتيجة 📤', 'Share result 📤');
+
+  // ديالوج الخروج
+  String get exitConfirmTitle => pick('متأكد إنك عايز تخرج؟', 'Are you sure you want to exit?');
+  String get exitConfirmStay => pick('كمّل اللعب', 'Keep playing');
+  String get exitConfirmLeave => pick('خروج', 'Exit');
+
   // XP والألقاب
-  String xpLine(int xp, int need) => pick('$xp / $need XP', '$xp / $need XP');
+  String xpLine(int xp, int need) => '$xp / $need XP';
   String streakLine(int n) => isAr
       ? (n == 1 ? '🔥 سلسلة يوم واحد' : '🔥 سلسلة $n أيام')
       : '🔥 $n day streak';
@@ -120,6 +156,36 @@ class AppStrings {
   String get statMaxStreak => pick('أطول سلسلة', 'Best streak');
   String get distribution => pick('توزيع المحاولات', 'Guess distribution');
   String get statsTitle => pick('إحصائياتك', 'Your stats');
+  String get wordsSolvedLabel => pick('كلمات محلولة', 'Words solved');
+  String get totalGamesLabel => pick('جولات', 'Games');
+
+  // التقويم
+  String get calendarTitle => pick('تقويم التحدي', 'Challenge Calendar');
+  String get calendarToday => pick('اليوم', 'Today');
+  String get calendarWon => pick('تم الحل ✓', 'Solved ✓');
+  String get calendarLost => pick('المحاولات خلصت', 'Out of attempts');
+  String get calendarUpcoming => pick('لسه جاي', 'Upcoming');
+  String get calendarEmpty => pick('مفيش نتيجة اليوم ده', 'No result this day');
+  String get calendarViewResult => pick('شوف النتيجة', 'View result');
+  List<String> get weekdaysShort => isAr
+      ? const ['أحد', 'اثنين', 'ثلاثاء', 'أربعاء', 'خميس', 'جمعة', 'سبت']
+      : const ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  List<String> get monthNames => isAr
+      ? const [
+          'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
+          'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر',
+        ]
+      : const [
+          'January', 'February', 'March', 'April', 'May', 'June',
+          'July', 'August', 'September', 'October', 'November', 'December',
+        ];
+
+  // الملف الشخصي
+  String get profileTitle => pick('الملف الشخصي', 'Profile');
+  String get editName => pick('تعديل الاسم', 'Edit name');
+  String get noNameYet => pick('لاعب', 'Player');
+  String get achievementsCount => pick('الإنجازات', 'Achievements');
+  String get aboutApp => pick('عن التطبيق', 'About the app');
 
   // التحديث
   String get updateChecking => pick('بتحقق من التحديثات...', 'Checking for updates...');
@@ -165,7 +231,7 @@ class AppStrings {
           '⬜ Letter is not in the word',
           'In normal modes the first 3 letters are revealed — just type the rest.',
           'The "Hint 💡" key reveals the next letter (each mode has a limit).',
-          'Classic: 6 attempts · Expert: 4 attempts, no locked letters · Endless: rising streak · Speed: 60 seconds · Zen: no losing · Daily: one word per UTC day.',
+          'Classic: 6 attempts · Expert: 4 attempts, no locked letters · Endless: rising difficulty · Speed: 60 seconds · Zen: no losing · Daily: one word per UTC day.',
           'After a round ends you can start a new one right away, and words do not repeat soon.',
         ];
 }

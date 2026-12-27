@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'design_tokens.dart';
 import 'game_logic.dart';
 import 'theme.dart';
 
@@ -46,35 +47,52 @@ class LetterTile extends StatelessWidget {
         border = hasLetter ? palette.tileBorderFilled : palette.tileBorderEmpty;
         fg = palette.tileText;
         if (locked) {
-          bg = palette.correct.withOpacity(0.25);
+          bg = palette.correct.withOpacity(0.14);
           border = palette.correct;
-          fg = palette.dark ? Colors.white : palette.title;
+          fg = palette.title;
         }
         break;
     }
+    final radius = BorderRadius.circular(AppRadii.md);
     final box = Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: radius,
         border: Border.all(
           color: border,
           width: hasLetter && status == LetterStatus.unknown ? 2 : 1.5,
         ),
+        boxShadow: status == LetterStatus.unknown || locked ? AppShadows.tile : null,
       ),
-      alignment: Alignment.center,
-      child: hasLetter
-          ? Text(
-              letter,
-              style: TextStyle(
-                fontSize: size * 0.52,
-                fontWeight: FontWeight.w900,
-                color: fg,
-                height: 1.05,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (hasLetter)
+            Center(
+              child: Text(
+                letter,
+                style: TextStyle(
+                  fontSize: size * 0.5,
+                  fontWeight: FontWeight.w900,
+                  color: fg,
+                  height: 1.05,
+                ),
               ),
             )
-          : null,
+          else if (locked)
+            Center(
+              child: Icon(Icons.lock_rounded, size: size * 0.38, color: palette.correct),
+            ),
+          if (locked && hasLetter)
+            Positioned(
+              top: 3,
+              left: 3,
+              child: Icon(Icons.lock_rounded, size: size * 0.22, color: palette.correct),
+            ),
+        ],
+      ),
     );
     if (status == LetterStatus.unknown) return box;
     return TweenAnimationBuilder<double>(
@@ -97,8 +115,12 @@ class KeyButton extends StatelessWidget {
   final VoidCallback? onTap;
   final bool wide;
   final bool muted;
+  final Color? backgroundColor;
+  final Color? foregroundColor;
+  final double height;
 
   const KeyButton({
+    super.key,
     required this.palette,
     this.label,
     this.icon,
@@ -106,6 +128,9 @@ class KeyButton extends StatelessWidget {
     this.onTap,
     this.wide = false,
     this.muted = false,
+    this.backgroundColor,
+    this.foregroundColor,
+    this.height = 48,
   });
 
   @override
@@ -126,7 +151,10 @@ class KeyButton extends StatelessWidget {
         fg = palette.keyAbsentText;
         break;
       case LetterStatus.unknown:
-        if (muted) {
+        if (backgroundColor != null) {
+          bg = backgroundColor!;
+          fg = foregroundColor ?? palette.accentText;
+        } else if (muted) {
           bg = palette.keyMutedBg;
           fg = palette.keyMutedText;
         } else if (wide) {
@@ -138,23 +166,35 @@ class KeyButton extends StatelessWidget {
         }
         break;
     }
-    return Material(
-      color: bg,
-      borderRadius: BorderRadius.circular(10),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: onTap,
-        child: SizedBox(
-          height: 50,
-          child: Center(
+    final radius = BorderRadius.circular(AppRadii.md);
+    final showBorder = status == LetterStatus.unknown && backgroundColor == null;
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: status == LetterStatus.unknown ? AppShadows.key : null,
+      ),
+      child: Material(
+        color: bg,
+        borderRadius: radius,
+        child: InkWell(
+          borderRadius: radius,
+          onTap: onTap,
+          child: Container(
+            height: height,
+            decoration: BoxDecoration(
+              borderRadius: radius,
+              border: showBorder ? Border.all(color: palette.cardBorder) : null,
+            ),
+            alignment: Alignment.center,
             child: icon != null
-                ? Icon(icon, size: 22, color: fg)
+                ? Icon(icon, size: 20, color: fg)
                 : Text(
                     label ?? '',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
                     style: TextStyle(
-                      fontSize: wide ? 15 : 20,
+                      fontSize: wide ? 13.0 : 20,
                       fontWeight: FontWeight.w900,
                       color: fg,
                       height: 1.1,

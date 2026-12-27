@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
-enum AppThemeId { violet, neon, classic, light }
+import 'design_tokens.dart';
+
+enum AppThemeId { lavender, violet, neon, classic, light }
 
 class AppPalette {
   final AppThemeId id;
@@ -78,10 +80,46 @@ class AppPalette {
       );
 }
 
+/// الثيم الافتراضي الجديد: خلفية لافندر فاتحة مع ألوان الهوية.
+const AppPalette kLavenderPalette = AppPalette(
+  id: AppThemeId.lavender,
+  name: 'لافندر',
+  tagline: 'الافتراضي — لافندر فاتح بلمسة بنفسجية',
+  dark: false,
+  gradientTop: AppColors.lavenderBg,
+  gradientBottom: Color(0xFFEDE9FE),
+  correct: AppColors.mint,
+  correctText: Color(0xFFFFFFFF),
+  present: AppColors.amber,
+  presentText: Color(0xFFFFFFFF),
+  absent: AppColors.tileGrey,
+  absentText: AppColors.muted,
+  tileEmpty: Color(0xFFFFFFFF),
+  tileBorderEmpty: AppColors.surfaceBorder,
+  tileBorderFilled: Color(0xFFC4B5FD),
+  tileText: AppColors.ink,
+  keyBg: Color(0xFFFFFFFF),
+  keyText: AppColors.ink,
+  keyAbsentBg: AppColors.tileGrey,
+  keyAbsentText: AppColors.muted,
+  keyMutedBg: Color(0xFFEDE9FE),
+  keyMutedText: AppColors.muted,
+  accent: AppColors.mint,
+  accentText: Color(0xFFFFFFFF),
+  title: AppColors.ink,
+  subtitle: AppColors.muted,
+  icon: AppColors.ink,
+  panel: Color(0xFFEDE9FE),
+  card: Color(0xFFFFFFFF),
+  cardBorder: AppColors.surfaceBorder,
+  barEmpty: Color(0xFFE2DBF6),
+  sheetBg: Color(0xFFFFFFFF),
+);
+
 const AppPalette kVioletPalette = AppPalette(
   id: AppThemeId.violet,
   name: 'بنفسجي',
-  tagline: 'الافتراضي — بنفسجي غامق مع مينت وأصفر',
+  tagline: 'بنفسجي غامق مع مينت وأصفر',
   dark: true,
   gradientTop: Color(0xFF2B1B5A),
   gradientBottom: Color(0xFF3F2B8C),
@@ -219,6 +257,7 @@ const AppPalette kLightPalette = AppPalette(
 );
 
 const List<AppPalette> kPalettes = [
+  kLavenderPalette,
   kVioletPalette,
   kNeonPalette,
   kClassicPalette,
@@ -229,27 +268,30 @@ AppPalette paletteFor(AppThemeId id) {
   for (final p in kPalettes) {
     if (p.id == id) return p;
   }
-  return kVioletPalette;
+  return kLavenderPalette;
 }
 
 AppThemeId themeIdFromName(String? name) {
   switch (name) {
+    case 'lavender':
+      return AppThemeId.lavender;
+    case 'violet':
+      return AppThemeId.violet;
     case 'neon':
       return AppThemeId.neon;
     case 'classic':
       return AppThemeId.classic;
     case 'light':
       return AppThemeId.light;
-    case 'violet':
     default:
-      return AppThemeId.violet;
+      return AppThemeId.lavender;
   }
 }
 
 ThemeData buildAppTheme(AppPalette palette) {
   final brightness = palette.dark ? Brightness.dark : Brightness.light;
   final scheme = ColorScheme.fromSeed(
-    seedColor: palette.gradientBottom,
+    seedColor: palette.id == AppThemeId.lavender ? AppColors.violet : palette.gradientBottom,
     brightness: brightness,
   ).copyWith(
     primary: palette.accent,
@@ -258,10 +300,28 @@ ThemeData buildAppTheme(AppPalette palette) {
     surface: palette.sheetBg,
     onSurface: palette.tileText,
   );
-  return ThemeData(
+  final base = ThemeData(
     useMaterial3: true,
     brightness: brightness,
     colorScheme: scheme,
+    fontFamily: 'Tajawal',
+  );
+  final text = base.textTheme.apply(
+    fontFamily: 'Tajawal',
+    bodyColor: palette.title,
+    displayColor: palette.title,
+  );
+  final styledText = text.copyWith(
+    displayLarge: text.displayLarge?.copyWith(fontFamily: 'Cairo', fontWeight: FontWeight.w900),
+    displayMedium: text.displayMedium?.copyWith(fontFamily: 'Cairo', fontWeight: FontWeight.w900),
+    displaySmall: text.displaySmall?.copyWith(fontFamily: 'Cairo', fontWeight: FontWeight.w900),
+    headlineLarge: text.headlineLarge?.copyWith(fontFamily: 'Cairo', fontWeight: FontWeight.w900),
+    headlineMedium: text.headlineMedium?.copyWith(fontFamily: 'Cairo', fontWeight: FontWeight.w900),
+    headlineSmall: text.headlineSmall?.copyWith(fontFamily: 'Cairo', fontWeight: FontWeight.w900),
+    titleLarge: text.titleLarge?.copyWith(fontFamily: 'Cairo', fontWeight: FontWeight.w900),
+  );
+  return base.copyWith(
+    textTheme: styledText,
     scaffoldBackgroundColor: palette.gradientTop,
     canvasColor: palette.sheetBg,
     appBarTheme: AppBarTheme(
@@ -272,7 +332,7 @@ ThemeData buildAppTheme(AppPalette palette) {
     ),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
-      backgroundColor: palette.dark ? const Color(0xFF160E33) : const Color(0xFF2B1B5A),
+      backgroundColor: palette.dark ? const Color(0xFF160E33) : AppColors.ink,
       contentTextStyle: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
     ),
@@ -283,6 +343,7 @@ ThemeData buildAppTheme(AppPalette palette) {
         color: palette.dark ? Colors.white : palette.title,
         fontSize: 22,
         fontWeight: FontWeight.w900,
+        fontFamily: 'Cairo',
       ),
       contentTextStyle: TextStyle(
         color: palette.dark ? const Color(0xFFE4DDFB) : const Color(0xFF45376F),
