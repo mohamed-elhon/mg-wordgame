@@ -34,6 +34,9 @@ jobs:
           flutter-version: '3.24.5'
           cache: true
 
+      - name: Fetch fonts (Cairo & Tajawal)
+        run: python3 tool/fetch_fonts.py
+
       - name: Ensure Android wrapper files
         run: |
           if [ ! -f android/gradle/wrapper/gradle-wrapper.jar ]; then
